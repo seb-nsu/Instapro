@@ -42,6 +42,8 @@ def main(argv: list[str] | None = None) -> int:
     a.add_argument("--firefox", action="store_true", help="Anmeldung aus Firefox übernehmen")
     sub.add_parser("status", help="Warteschlange und Sperren anzeigen")
     sub.add_parser("sichern", help="Datenbank jetzt sichern")
+    t = sub.add_parser("test-lokal", help="wenige Testanfragen: liefert Instagram Orte, Ortsposts und Hashtags?")
+    t.add_argument("ort")
     args = ap.parse_args(argv)
 
     if args.befehl in (None, "start"):
@@ -81,6 +83,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.befehl == "status":
         import json
         print(json.dumps(worker.status(), ensure_ascii=False, indent=2))
+        return 0
+    if args.befehl == "test-lokal":
+        from .quellen import instagram
+        for zeile in instagram.diagnose(args.ort):
+            print(zeile)
         return 0
     if args.befehl == "sichern":
         from . import sicherung

@@ -256,16 +256,100 @@ def naechster(it) -> Any | None:
             return None
 
 
+# Instagram hat die Ortssuche mehrfach umgezogen. Wir probieren die Wege der Reihe nach und merken uns,
+# welcher zuletzt Orte geliefert hat. Jeder Weg ist genau eine Anfrage mit Pause davor.
+ORTSUCHE_WEGE = ("topsearch_alt", "topsearch_api", "fbsearch_places")
+
+
+def _orte_aus(daten: dict) -> list[dict]:
+    """Liest Orte aus einer Antwort von topsearch ('places') oder fbsearch/places ('items')."""
+    out = []
+    for eintrag in (daten.get("places") or []) + (daten.get("items") or []):
+        place = eintrag.get("place") or eintrag
+        loc = place.get("location") or {}
+        pk = loc.get("pk") or loc.get("facebook_places_id") or loc.get("id")
+        if not pk:
+            continue
+        out.append({"id": str(pk), "name": loc.get("name") or place.get("title", ""),
+                    "slug": place.get("slug"), "lat": loc.get("lat"), "lng": loc.get("lng")})
+    return out
+
+
+def _ortsuche_anfrage(L, weg: str, name: str) -> dict:
+    if weg == "topsearch_alt":
+        return L.context.get_json("web/search/topsearch/",
+                                  {"context": "blended", "query": name, "include_reel": False, "__a": 1})
+    if weg == "topsearch_api":
+        return L.context.get_json("api/v1/web/search/topsearch/", {"context": "place", "query": name})
+    return L.context.get_iphone_json("api/v1/fbsearch/places/", {"query": name, "count": 20})
+
+
 def orte_suchen(name: str) -> list[dict]:
-    """Instagram-Orte zu einem Ortsnamen (TopSearch)."""
-    import instaloader
+    """Instagram-Orte zu einem Ortsnamen. Probiert die bekannten Suchwege, bis einer Orte liefert."""
     L = loader()
-    pacing.warte()
-    with fehlerbehandlung():
-        out = []
-        for loc in instaloader.TopSearchResults(L.context, name).get_locations():
-            out.append({"id": str(loc.id), "name": loc.name, "slug": loc.slug, "lat": loc.lat, "lng": loc.lng})
-        return out
+    zuletzt = db.meta_hole("ig_ortsuche_weg", "")
+    wege = sorted(ORTSUCHE_WEGE, key=lambda w: w != zuletzt)
+    fehler = []
+    for weg in wege:
+        pacing.warte()
+        try:
+            with fehlerbehandlung():
+                orte = _orte_aus(_ortsuche_anfrage(L, weg, name))
+        except NichtGefunden as e:
+            fehler.append(f"{weg}: nicht gefunden ({str(e)[:80]})")
+            continue
+        except (pacing.Gesperrt, NichtAngemeldet):
+            raise
+        except Exception as e:  # noqa: BLE001 - ein Weg kaputt: nächsten probieren, aber protokollieren
+            fehler.append(f"{weg}: {type(e).__name__} {str(e)[:120]}")
+            continue
+        if orte:
+            if weg != zuletzt:
+                db.meta_setze("ig_ortsuche_weg", weg)
+            return orte
+        fehler.append(f"{weg}: leer")
+    db.log(f"Ortssuche „{name}“ ohne Ergebnis: " + "; ".join(fehler), "warnung")
+    return []
+
+
+def diagnose(ort: str) -> list[str]:
+    """Wenige Testanfragen (je eine pro Weg), um zu sehen, was Instagram für die Sitzung liefert."""
+    from .. import geo
+    L = loader()
+    zeilen = []
+    gefunden: list[dict] = []
+    for weg in ORTSUCHE_WEGE:
+        pacing.warte()
+        try:
+            with fehlerbehandlung():
+                daten = _ortsuche_anfrage(L, weg, ort)
+            orte = _orte_aus(daten)
+            zeilen.append(f"Ortssuche {weg}: {len(orte)} Orte (Schlüssel: {', '.join(sorted(daten)[:8])})")
+            gefunden = gefunden or orte
+        except pacing.Gesperrt:
+            zeilen.append("Instagram drosselt: Test abgebrochen.")
+            return zeilen
+        except Exception as e:  # noqa: BLE001
+            zeilen.append(f"Ortssuche {weg}: Fehler {type(e).__name__}: {str(e)[:160]}")
+    if gefunden:
+        o = gefunden[0]
+        try:
+            post = naechster(ort_posts(o["id"]))
+            zeilen.append(f"Posts am Ort {o['name']} ({o['id']}): " + ("mindestens einer" if post else "keine"))
+        except pacing.Gesperrt:
+            zeilen.append("Instagram drosselt: Test abgebrochen.")
+            return zeilen
+        except Exception as e:  # noqa: BLE001
+            zeilen.append(f"Posts am Ort: Fehler {type(e).__name__}: {str(e)[:160]}")
+    tag = geo.hashtag_fuer(ort)
+    try:
+        post = naechster(hashtag_posts(tag))
+        zeilen.append(f"Hashtag #{tag}: " + ("mindestens ein Post" if post else "keine Posts"))
+    except pacing.Gesperrt:
+        zeilen.append("Instagram drosselt: Test abgebrochen.")
+    except Exception as e:  # noqa: BLE001
+        zeilen.append(f"Hashtag #{tag}: Fehler {type(e).__name__}: {str(e)[:160]}")
+    return zeilen
 
 
 def ort_posts(ort_id: str):
