@@ -129,7 +129,7 @@ def regeln(i: dict) -> dict:
                 links.append(u)
     koeder = None
     for t in (i.get("caption") or "", i.get("ocr_text") or "", i.get("transkript") or ""):
-        m = _KOEDER.search(t)
+        m = next((m for m in _KOEDER.finditer(t) if m.group(1).isupper() or m.group(1).isdigit()), None)
         if m:
             koeder = {"wort": m.group(1), "link_in_bio": bool(_LINK_IN_BIO.search(eigen + "\n" + texte[1]))}
             break
@@ -165,6 +165,7 @@ Beitrag stammt, beginne mit „Allgemein:“.
 bekommt, sag das, und ob sich die Inhalte leicht selbst schreiben lassen. Sonst „nicht genannt“.
 - „frei“ ist true, wenn man es ohne Kommentar, Anmeldung oder Bezahlung bekommt.
 - Reine Werbung ohne nutzbaren Inhalt bekommt wert „keiner“ und eine leere Liste.
+- Ein Eintrag je Ding: mehrere Dateien oder Tools nie in einem Eintrag zusammenfassen, keinen Eintrag doppelt.
 - „merken“: ein bis drei Sätze, was man aus dem Beitrag mitnehmen sollte, auch wenn die Liste leer ist."""
 
 _EINTRAG = {
@@ -379,8 +380,8 @@ def sammlung() -> list[dict]:
             if quelle["url"] not in {q["url"] for q in alt["quellen"]}:
                 alt["quellen"].append(quelle)
             for f in ("zweck", "nutzen", "einbinden", "wo"):
-                if not alt.get(f) and e.get(f):
-                    alt[f] = e[f]
+                if len(e.get(f) or "") > len(alt.get(f) or ""):
+                    alt[f] = e[f]           # die ausführlichere Beschreibung behalten
             alt["frei"] = alt.get("frei") or e.get("frei")
 
     for i in db.abfrage("SELECT * FROM inhalte ORDER BY erstellt"):

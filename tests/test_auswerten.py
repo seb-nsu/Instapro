@@ -139,3 +139,9 @@ def test_claude_code_nicht_angemeldet(monkeypatch):
     monkeypatch.setattr(auswerten, "claude_programm", lambda: None)
     with pytest.raises(auswerten.AuswertungsFehler, match="nicht gefunden"):
         auswerten.frage_claude("x", "claude-opus-5-5")
+
+
+def test_koeder_nur_grossbuchstaben_oder_zahl():
+    r = auswerten.regeln({"url": "u", "caption": "Type one line like, explain how it works. Comment 2027 and I'll send it"})
+    assert r["koeder"]["wort"] == "2027"
+    assert auswerten.regeln({"url": "u2", "caption": "Type one line, and Claude builds it"})["koeder"] is None
