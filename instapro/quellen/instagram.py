@@ -210,6 +210,17 @@ def kommentare_von(p, anzahl: int) -> list[dict]:
     return out
 
 
+def _stadt(adresse) -> str:
+    """Ort aus der Geschäftsadresse eines Firmen- oder Creator-Kontos (JSON-Text oder Dict)."""
+    if not adresse:
+        return ""
+    try:
+        a = json.loads(adresse) if isinstance(adresse, str) else adresse
+        return " ".join(str(a.get(k) or "") for k in ("zip_code", "city_name")).strip()
+    except (ValueError, AttributeError):
+        return ""
+
+
 def profil(name: str) -> dict:
     import instaloader
     L = loader()
@@ -222,6 +233,7 @@ def profil(name: str) -> dict:
             "externer_link": pr.external_url or "", "business": bool(pr.is_business_account),
             "kategorie": pr.business_category_name or "", "privat": bool(pr.is_private),
             "beitraege": _sicher(lambda: pr.mediacount),
+            "stadt": _stadt(_sicher(lambda: pr._metadata("business_address_json"))),
         }
 
 
@@ -424,42 +436,42 @@ def iphone_zu_dict(m: dict) -> dict[str, Any]:
     }
 
 
-def diagnose(ort: str) -> list[str]:
-    """Wenige Testanfragen (höchstens 4), um zu sehen, was Instagram für die Sitzung liefert."""
-    from .. import geo
-    o = geo.ort_finden(ort)
-    if not o:
-        return [f"Ort {ort} nicht gefunden (OpenStreetMap)."]
-    zeilen = []
-    gefunden: list[dict] = []
+def konten_suchen(begriff: str) -> list[dict]:
+    """Instagram-Kontosuche (Mobil-Schnittstelle), eine Anfrage. Liefert Namen mit Grunddaten."""
+    pacing.warte()
+    with fehlerbehandlung():
+        daten = _mobil("users/search/", params={"q": begriff, "count": 50})
+    return [{"username": (u.get("username") or "").lower(), "owner_id": str(u.get("pk") or u.get("id") or ""),
+             "voller_name": u.get("full_name") or "", "privat": bool(u.get("is_private"))}
+            for u in daten.get("users") or [] if u.get("username")]
 
-    def schritt(titel, f):
-        pacing.warte()
+
+def diagnose(ort: str) -> list[str]:
+    """Wenige Testanfragen für den Lokal-Finder: Kontosuche und eine Profilprüfung (2 Anfragen bei
+    Instagram) und eine Websuche über die Spürnase (ohne Instagram)."""
+    from . import web
+    zeilen = []
+    try:
         try:
-            with fehlerbehandlung():
-                return f()
+            konten = konten_suchen(ort)
+            zeilen.append(f"Kontosuche {ort}: {len(konten)} Accounts")
         except pacing.Gesperrt:
-            zeilen.append(f"{titel}: Instagram drosselt, Test abgebrochen.")
             raise
         except Exception as e:  # noqa: BLE001
-            zeilen.append(f"{titel}: Fehler {type(e).__name__}: {str(e)[:200]}")
-        return None
-
-    try:
-        for weg in ORTSUCHE_WEGE:
-            daten = schritt(f"Ortssuche {weg}", lambda w=weg: _ortsuche_anfrage(w, ort, o["lat"], o["lon"]))
-            if daten is not None:
-                orte = _orte_aus(daten, o["lat"], o["lon"])
-                zeilen.append(f"Ortssuche {weg}: {len(orte)} Orte (Schlüssel: {', '.join(sorted(daten)[:8])})")
-                gefunden = gefunden or orte
-        if gefunden:
-            erster = gefunden[0]
-            post = schritt(f"Posts am Ort {erster['name']}", lambda: next(ort_posts(erster["id"]), None))
-            zeilen.append(f"Posts am Ort {erster['name']} ({erster['id']}): "
-                          + ("mindestens einer" if post else "keine"))
-        tag = geo.hashtag_fuer(ort)
-        post = schritt(f"Hashtag #{tag}", lambda: next(hashtag_posts(tag), None))
-        zeilen.append(f"Hashtag #{tag}: " + ("mindestens ein Post" if post else "keine Posts"))
+            konten = []
+            zeilen.append(f"Kontosuche {ort}: Fehler {type(e).__name__}: {str(e)[:200]}")
+        if konten:
+            try:
+                profil(konten[0]["username"])
+                zeilen.append("Profilprüfung: klappt (Follower, Bio, Kategorie gelesen)")
+            except pacing.Gesperrt:
+                raise
+            except Exception as e:  # noqa: BLE001
+                zeilen.append(f"Profilprüfung: Fehler {type(e).__name__}: {str(e)[:200]}")
     except pacing.Gesperrt:
-        pass
+        zeilen.append("Instagram drosselt: Test abgebrochen.")
+        return zeilen
+    namen = web.instagram_profile_suchen(ort)
+    zeilen.append(f"Websuche {ort}: {len(namen)} Instagram-Profile"
+                  + ("" if web.spuernase_da() else " (Spürnase fehlt)"))
     return zeilen

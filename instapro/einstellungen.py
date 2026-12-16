@@ -28,6 +28,8 @@ STANDARD: dict = {
         "max_posts_pro_ort": 20,
         "max_posts_pro_hashtag": 20,
         "max_orte_pro_gemeinde": 3,
+        "web_suchbegriffe": ["{gemeinde}", "{gemeinde} influencer", "{gemeinde} blogger"],
+        "max_profile_pro_lauf": 80,          # jede Profilprüfung ist eine Instagram-Anfrage
     },
     "datenschutz": {"loeschen_nach_tagen": 365},
     "landkarte": {
