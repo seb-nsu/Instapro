@@ -32,7 +32,7 @@ STANDARD: dict = {
     "datenschutz": {"loeschen_nach_tagen": 365},
     "landkarte": {
         "pfad": str(Path.home() / "code" / "Projektlandkarte"),
-        "stern_bei_uebernehmen": True,       # Landkarte liest die eigenen Sterne täglich in ihren Eingang
+        "stern_bei_uebernehmen": True,       # Landkarte liest die eigenen Sterne beim lokalen aktualisieren.ps1 in ihren Eingang
         "direkt_geteilte_sternen": True,      # GitHub-Links, die direkt geteilt wurden, gleich übernehmen
     },
 }

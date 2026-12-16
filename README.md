@@ -70,7 +70,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 - 3: aus Bild- oder Tontext, bitte prüfen
 - 4: `besitzer/repo` ohne Domain, nur behalten, wenn es das Repo gibt
 
-**Projektlandkarte:** Setzt du ein Repo auf „übernommen“, vergibt Instapro einen GitHub-Stern. Die Landkarte holt deine Sterne täglich in ihren Eingang. Für `extern.json` markierte Repos bekommen einen fertigen Befehl `landkarte.py --extern-neu …` zum Kopieren. Instapro schreibt nie selbst in die Landkarte.
+**Projektlandkarte:** Setzt du ein Repo auf „übernommen“, vergibt Instapro einen GitHub-Stern. Die Landkarte holt deine Sterne in ihren Eingang, sobald du dort `aktualisieren.ps1` laufen lässt (höchstens alle 6 Tage, weil die GitHub Action dafür nicht mehr läuft). Für `extern.json` markierte Repos bekommen einen fertigen Befehl `landkarte.py --extern-neu …` zum Kopieren. Instapro schreibt nie selbst in die Landkarte.
 
 **Lokal-Finder-Filter:** Zeitraum, Typ, höchstens N Posts pro Account, Reichweite, Stichworte und Ausschluss, Werbung, Entfernungsring, Person oder Unternehmen. Jeder Filter hat drei Stellungen:
 - *aus*

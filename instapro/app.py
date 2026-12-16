@@ -177,7 +177,7 @@ with reiter[2]:
             "archiviert": "ja" if r["archiviert"] else "",
         })
     st.caption(f"{len(gefiltert)} von {len(zeilen)} Repos. Stufe 3 und 4 bitte prüfen (aus Bild-/Tontext). "
-               "„übernommen“ setzt einen GitHub-Stern; die Projektlandkarte holt ihre Sterne täglich in den Eingang.")
+               "„übernommen“ setzt einen GitHub-Stern; die Projektlandkarte holt Sterne beim nächsten lokalen aktualisieren.ps1 (höchstens alle 6 Tage) in den Eingang.")
     if gefiltert:
         df = pd.DataFrame(gefiltert)
         bearbeitet = st.data_editor(
@@ -514,7 +514,7 @@ with reiter[6]:
     st.subheader("Projektlandkarte")
     lm = neu_cfg["landkarte"]
     lm["pfad"] = st.text_input("Lokaler Ordner der Projektlandkarte (optional, sonst über GitHub)", lm["pfad"])
-    lm["stern_bei_uebernehmen"] = st.toggle("„übernommen“ setzt einen GitHub-Stern (Landkarte holt Sterne täglich)",
+    lm["stern_bei_uebernehmen"] = st.toggle("„übernommen“ setzt einen GitHub-Stern (Landkarte holt Sterne beim lokalen Aktualisieren)",
                                             lm["stern_bei_uebernehmen"])
     lm["direkt_geteilte_sternen"] = st.toggle("Direkt geteilte GitHub-Links gleich übernehmen",
                                               lm["direkt_geteilte_sternen"])

@@ -1,6 +1,6 @@
 """Exporte: CSV (mit Schutz vor Formel-Einschleusung) und Übergabe an die Projektlandkarte.
 
-Übergabe an die Projektlandkarte: Die Landkarte liest täglich die eigenen GitHub-Sterne in ihren
+Übergabe an die Projektlandkarte: Die Landkarte liest beim lokalen aktualisieren.ps1 (höchstens alle 6 Tage) die eigenen GitHub-Sterne in ihren
 Eingang (`eingang.json`). „Übernehmen“ setzt deshalb einen Stern. Für `extern.json` erzeugt Instapro
 die passenden Befehle (`landkarte.py --extern-neu <url>`) zum Kopieren.
 """
