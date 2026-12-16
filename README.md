@@ -39,7 +39,7 @@ Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.
 
    Instapro legt dann im Eingangs-Repo den Workflow an und speichert Bot-Token und Chat-ID verschlüsselt als Secrets. Auf dem PC bleibt das Bot-Token nicht gespeichert.
 
-4. **Auswertung mit Claude (optional):** Auf console.anthropic.com einen API-Schlüssel anlegen und unter „Auswertung gemerkter Inhalte“ speichern (landet in der Windows-Anmeldeinformationsverwaltung). Kosten: je Beitrag grob 1 bis 5 Cent; „Höchstens je Lauf“ begrenzt sie. Ohne Schlüssel zeigt Instapro nur die schnellen Funde (Repos, Links, Dateinamen wie `AGENTS.md`, Kommentar-Köder).
+4. **Auswertung mit Claude (optional):** Standard ist „Claude Code auf diesem PC“: Instapro ruft das installierte und angemeldete Claude Code (`claude -p`) auf, ohne Werkzeuge, ohne MCP und ohne Verlauf. Das läuft über dein Claude-Abo und zählt gegen dessen Nutzungsgrenzen. Ausweichweg ist die Anthropic-API mit Schlüssel von console.anthropic.com (extra bezahlt, je Beitrag grob 1 bis 5 Cent). „Höchstens je Lauf“ begrenzt beides. Ohne Claude zeigt Instapro nur die schnellen Funde (Repos, Links, Dateinamen wie `AGENTS.md`, Kommentar-Köder).
 
 ## So läuft es
 
@@ -86,7 +86,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 - Alles Veränderliche liegt in `daten\`: Datenbank, Instagram-Session, Sicherungen und Einstellungen. Der Ordner steht in `.gitignore` und landet nie im öffentlichen Repo. Den Instapro-Ordner nicht in OneDrive legen. BitLocker für das Laufwerk wird empfohlen.
 - GitHub-Token in der Windows-Anmeldeinformationsverwaltung, Bot-Token nur als Secret im privaten Eingangs-Repo. Tokens und Cookies werden im Protokoll geschwärzt.
 - Gefundene Repos, Skripte und Prompts werden **nie ausgeführt**, nur angezeigt.
-- Die Claude-Auswertung schickt nur Titel, Beschreibung, Bild- und Tontext, Webtext und die Kommentare des Autors selbst an Anthropic, keine Namen anderer Kommentierender. Sie läuft nur mit gespeichertem Schlüssel und nur auf Knopfdruck, außer „automatisch“ ist eingeschaltet.
+- Die Claude-Auswertung schickt nur Titel, Beschreibung, Bild- und Tontext, Webtext und die Kommentare des Autors selbst an Claude, keine Namen anderer Kommentierender. Sie läuft nur auf Knopfdruck, außer „automatisch“ ist eingeschaltet.
 - Der Bot nimmt nur Nachrichten aus deinem Chat an, alle anderen werden verworfen. Influencer-Daten gehen nie über Telegram, die Eingangs-Issues nennen beim Schließen nur Repo-Links.
 - E-Mail-Adressen und Telefonnummern entfernt Instapro vor dem Speichern. Lokal-Daten ohne Status oder Notiz werden nach der eingestellten Frist gelöscht, dazu gibt es Löschknöpfe.
 - Instapro sichert die Datenbank täglich nach `daten\sicherung\` und behält die letzten 7 Sicherungen.

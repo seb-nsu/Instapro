@@ -4,9 +4,12 @@ Zwei Stufen:
 
 1. Regeln (immer, ohne Netz): geprüfte Repos aus den Fundstellen, Links, Dateinamen wie AGENTS.md,
    Kommentar-Köder („Comment DOCS and I'll send you …“).
-2. Claude (optional, Schlüssel in `geheim` unter „anthropic_api_key“): je Inhalt eine Zusammenfassung auf
-   Deutsch und eine Liste der nützlichen Dinge mit Zweck, Nutzen und Einbindung. Das Ergebnis liegt in der
-   Tabelle `auswertungen` und wird nur neu erstellt, wenn sich der Inhalt geändert hat.
+2. Claude (auf Knopfdruck): je Inhalt eine Zusammenfassung auf Deutsch und eine Liste der nützlichen Dinge mit
+   Zweck, Nutzen und Einbindung. Zwei Wege (Einstellung `auswertung.weg`):
+   - `claude_code`: ruft das installierte Claude Code auf (`claude -p`), läuft über das Claude-Abo. Ohne Werkzeuge,
+     ohne MCP, ohne Sitzungsverlauf, in einem leeren Arbeitsordner.
+   - `api`: Anthropic-API mit Schlüssel in `geheim` unter „anthropic_api_key“ (extra bezahlt).
+   Das Ergebnis liegt in der Tabelle `auswertungen` und wird nur neu erstellt, wenn sich der Inhalt geändert hat.
 
 An Claude gehen nur Titel, Beschreibung, Bildtext, Gesprochenes, Webtext und die Kommentare des Autors selbst,
 keine Namen oder Texte anderer Kommentierender. Alles bleibt Text; nichts davon wird ausgeführt.
@@ -15,7 +18,13 @@ from __future__ import annotations
 
 import difflib
 import json
+import os
 import re
+import shutil
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
 
 from .. import db, einstellungen, geheim
 from ..links import urls_in
@@ -213,7 +222,57 @@ def _client():
         raise AuswertungsFehler("Kein Anthropic-Schlüssel. Unter Einstellungen › Auswertung eintragen.") from e
 
 
+def claude_programm() -> str | None:
+    """Pfad zum installierten Claude Code (`claude`), sonst None."""
+    gefunden = shutil.which("claude")
+    if gefunden:
+        return gefunden
+    for kandidat in (Path.home() / ".local" / "bin" / "claude.exe", Path.home() / ".local" / "bin" / "claude",
+                     Path(os.environ.get("APPDATA", "")) / "npm" / "claude.cmd"):
+        if str(kandidat) not in (".", "") and kandidat.is_file():
+            return str(kandidat)
+    return None
+
+
+def frage_claude_code(text: str, modell: str, zeit_s: int = 300) -> dict:
+    """Auswertung über das installierte Claude Code (Claude-Abo). Keine Werkzeuge, kein MCP, kein Verlauf."""
+    programm = claude_programm()
+    if not programm:
+        raise AuswertungsFehler("Claude Code ist auf diesem PC nicht gefunden (Befehl „claude“).")
+    with tempfile.TemporaryDirectory(prefix="instapro-auswertung-") as ordner:
+        system = Path(ordner) / "system.txt"
+        system.write_text(SYSTEM, encoding="utf-8")
+        befehl = [programm, "-p", "Werte den Beitrag aus der Eingabe aus.",
+                  "--output-format", "json", "--json-schema", json.dumps(SCHEMA, ensure_ascii=False),
+                  "--system-prompt-file", str(system), "--model", modell, "--tools", "",
+                  "--strict-mcp-config", "--disable-slash-commands", "--no-session-persistence",
+                  "--permission-mode", "dontAsk", "--max-turns", "3"]
+        try:
+            lauf = subprocess.run(befehl, input=text, capture_output=True, text=True, encoding="utf-8",
+                                  errors="replace", cwd=ordner, timeout=zeit_s,
+                                  creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0) if sys.platform == "win32" else 0)
+        except subprocess.TimeoutExpired as e:
+            raise AuswertungsFehler(f"Claude Code hat nach {zeit_s} s nicht geantwortet.") from e
+        except OSError as e:
+            raise AuswertungsFehler(f"Claude Code ließ sich nicht starten: {e}") from e
+    try:
+        antwort = json.loads(lauf.stdout.strip().splitlines()[-1] if lauf.stdout.strip() else "")
+    except ValueError:
+        meldung = (lauf.stderr or lauf.stdout or "").strip()[-300:]
+        raise AuswertungsFehler(f"Claude Code meldet: {geheim.schwaerze(meldung) or 'keine Ausgabe'}") from None
+    if isinstance(antwort, dict) and isinstance(antwort.get("structured_output"), dict):
+        return antwort["structured_output"]
+    meldung = str(antwort.get("result") or antwort.get("subtype") or "") if isinstance(antwort, dict) else ""
+    raise AuswertungsFehler(f"Claude Code meldet: {geheim.schwaerze(meldung)[:300] or 'keine Auswertung erhalten'}")
+
+
 def frage_claude(text: str, modell: str) -> dict:
+    if einstellungen.lade()["auswertung"]["weg"] == "claude_code":
+        return frage_claude_code(text, modell)
+    return frage_api(text, modell)
+
+
+def frage_api(text: str, modell: str) -> dict:
     anthropic, client = _client()
     try:
         antwort = client.beta.messages.create(
@@ -247,6 +306,8 @@ def frage_claude(text: str, modell: str) -> dict:
 
 
 def ki_bereit() -> bool:
+    if einstellungen.lade()["auswertung"]["weg"] == "claude_code":
+        return claude_programm() is not None
     try:
         import anthropic  # noqa: F401
     except ImportError:

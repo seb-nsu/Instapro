@@ -97,3 +97,45 @@ def test_abbruch_bei_schluesselfehler(monkeypatch):
     monkeypatch.setattr(auswerten, "frage_claude", fehler)
     n, f = auswerten.offene_auswerten()
     assert n == 0 and len(aufrufe) == 1 and len(f) == 1
+
+
+class _Lauf:
+    def __init__(self, stdout, stderr=""):
+        self.stdout, self.stderr = stdout, stderr
+
+
+def test_claude_code_aufruf(monkeypatch):
+    import json
+    import subprocess
+    gesehen = {}
+
+    def lauf(befehl, **kw):
+        gesehen["befehl"], gesehen["kw"] = befehl, kw
+        return _Lauf(json.dumps({"type": "result", "is_error": False, "result": "",
+                                 "structured_output": {"zusammenfassung": "ok", "wert": "hoch", "nuetzlich": [],
+                                                       "koeder": "", "merken": ""}}))
+    monkeypatch.setattr(auswerten, "claude_programm", lambda: "claude")
+    monkeypatch.setattr(subprocess, "run", lauf)
+    i = _anlegen(DOCS_REEL)
+    assert auswerten.auswerten(i)["wert"] == "hoch"
+    b = gesehen["befehl"]
+    assert b[b.index("--tools") + 1] == "" and "--strict-mcp-config" in b and "--no-session-persistence" in b
+    assert b[b.index("--model") + 1] == "claude-opus-5-5"
+    assert json.loads(b[b.index("--json-schema") + 1]) == auswerten.SCHEMA
+    assert "link is in my bio" in gesehen["kw"]["input"] and "mr.monstron" not in gesehen["kw"]["input"]
+    assert gesehen["kw"]["cwd"] != str(db.datei().parent)
+
+
+def test_claude_code_nicht_angemeldet(monkeypatch):
+    import json
+    import subprocess
+
+    import pytest
+    monkeypatch.setattr(auswerten, "claude_programm", lambda: "claude")
+    monkeypatch.setattr(subprocess, "run", lambda b, **kw: _Lauf(json.dumps(
+        {"type": "result", "is_error": True, "result": "Not logged in · Please run /login"})))
+    with pytest.raises(auswerten.AuswertungsFehler, match="Not logged in"):
+        auswerten.frage_claude("x", "claude-opus-5-5")
+    monkeypatch.setattr(auswerten, "claude_programm", lambda: None)
+    with pytest.raises(auswerten.AuswertungsFehler, match="nicht gefunden"):
+        auswerten.frage_claude("x", "claude-opus-5-5")

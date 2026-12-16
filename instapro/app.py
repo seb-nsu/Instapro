@@ -291,7 +291,7 @@ with reiter[3]:
     if n_offen:
         c[0].caption(f"{n_offen} Inhalte noch nicht (oder nicht aktuell) mit Claude ausgewertet")
         if c[1].button(f"Alle {n_offen} mit Claude auswerten", disabled=not auswerten.ki_bereit(),
-                       help=None if auswerten.ki_bereit() else "Anthropic-Schlüssel unter Einstellungen eintragen"):
+                       help=None if auswerten.ki_bereit() else "Claude Code oder Schlüssel unter Einstellungen einrichten"):
             balken = st.progress(0.0)
             n, fehler = auswerten.offene_auswerten(
                 fortschritt=lambda k, g, i: balken.progress(k / max(g, 1), text=f"{k + 1}/{g} {i['url']}"))
@@ -662,16 +662,24 @@ with reiter[6]:
 
     st.subheader("Auswertung gemerkter Inhalte (Claude)")
     st.write("Claude liest gemerkte Beiträge und sammelt Skills, Prompts, Dokumente, Tools, Repos und Links mit "
-             "Zweck, Nutzen und Einbindung. Dafür braucht es einen Schlüssel von console.anthropic.com "
-             "(bezahlt, je Beitrag grob 1 bis 5 Cent). Gesendet werden nur Beschreibung, Bild- und Tontext und "
-             "die Kommentare des Autors selbst.")
+             "Zweck, Nutzen und Einbindung. Gesendet werden nur Beschreibung, Bild- und Tontext und die Kommentare "
+             "des Autors selbst.")
     aw = neu_cfg["auswertung"]
+    aw["weg"] = st.radio("Weg", ["claude_code", "api"], index=0 if aw["weg"] == "claude_code" else 1, horizontal=True,
+                         format_func={"claude_code": "Claude Code auf diesem PC (über dein Claude-Abo)",
+                                      "api": "Anthropic-API (Schlüssel, extra bezahlt, je Beitrag grob 1 bis 5 Cent)"}.get)
     c = st.columns([2, 1, 1, 1])
-    ak = c[0].text_input("Anthropic-Schlüssel", type="password",
-                         placeholder="gespeichert" if geheim.hole(auswerten.SCHLUESSEL) else "sk-ant-…")
-    if c[0].button("Schlüssel speichern", key="ak_sp") and ak.strip():
-        geheim.setze(auswerten.SCHLUESSEL, ak.strip())
-        st.success("Gespeichert")
+    if aw["weg"] == "claude_code":
+        _cc = auswerten.claude_programm()
+        (c[0].success(f"Claude Code gefunden: {_cc}") if _cc else
+         c[0].warning("Claude Code nicht gefunden. Es muss installiert und angemeldet sein (Befehl „claude“)."))
+        c[0].caption("Zählt gegen die Nutzungsgrenzen deines Abos.")
+    else:
+        ak = c[0].text_input("Anthropic-Schlüssel", type="password",
+                             placeholder="gespeichert" if geheim.hole(auswerten.SCHLUESSEL) else "sk-ant-…")
+        if c[0].button("Schlüssel speichern", key="ak_sp") and ak.strip():
+            geheim.setze(auswerten.SCHLUESSEL, ak.strip())
+            st.success("Gespeichert")
     aw["modell"] = c[1].selectbox("Modell", auswerten.MODELLE,
                                   index=auswerten.MODELLE.index(aw["modell"]) if aw["modell"] in auswerten.MODELLE else 0)
     aw["max_pro_lauf"] = c[2].number_input("Höchstens je Lauf", 1, 500, int(aw["max_pro_lauf"]))
