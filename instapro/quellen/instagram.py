@@ -495,11 +495,12 @@ def konten_suchen(begriff: str, *, protokoll: list | None = None) -> list[dict]:
 
 
 def diagnose(ort: str) -> list[str]:
-    """Testanfragen für den Lokal-Finder: über HikerAPI, falls ein Schlüssel gespeichert ist, sonst über die
-    Sitzung und die Websuche."""
-    from . import hiker
-    if hiker.aktiv():
-        return hiker.diagnose(ort)
+    """Testanfragen für den Lokal-Finder über die eingestellte Quelle (instagrapi, HikerAPI oder Websuche)."""
+    from .. import einstellungen as e
+    from ..module import lokal
+    quelle = lokal.quelle_waehlen(e.lade()["lokal"])
+    if quelle is not None:
+        return quelle.diagnose(ort)
     return _diagnose_sitzung(ort)
 
 

@@ -56,7 +56,7 @@ def test_fehlercodes(monkeypatch):
 
 
 def test_lauf_mit_hiker(monkeypatch):
-    monkeypatch.setattr(hiker, "aktiv", lambda: True)
+    monkeypatch.setattr(lokal, "quelle_waehlen", lambda cfg: hiker)
     monkeypatch.setattr(web, "instagram_profile_suchen", lambda *a, **k: pytest.fail("keine Websuche mit Hiker"))
     monkeypatch.setattr(hiker, "orte", lambda lat, lng: [
         {"id": "111", "name": "Neckarmeile", "lat": 49.143, "lng": 9.21},
@@ -89,7 +89,7 @@ def test_lauf_mit_hiker(monkeypatch):
 
 
 def test_lauf_bricht_bei_leerem_guthaben_ab(monkeypatch):
-    monkeypatch.setattr(hiker, "aktiv", lambda: True)
+    monkeypatch.setattr(lokal, "quelle_waehlen", lambda cfg: hiker)
 
     def leer(*a):
         raise hiker.HikerFehler("HikerAPI: Guthaben aufgebraucht (402).")

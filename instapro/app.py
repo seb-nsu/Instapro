@@ -303,10 +303,13 @@ with reiter[4]:
                                                format_func=str.capitalize)
                     st.caption("wirkt auf die geprüften Profile")
         from instapro.quellen import hiker as _hk
-        st.caption("Quelle: **HikerAPI** (Orte, Hashtags, Kontosuche; bezahlt, höchstens "
-                   f"{einstellungen.lade()['lokal']['hiker_max_anfragen']} Anfragen pro Suche)" if _hk.aktiv() else
-                   "Quelle: **Websuche und Kontosuche** (kostenlos). Mit einem HikerAPI-Schlüssel (Einstellungen) "
-                   "findet der Lokal-Finder auch Posts nach Ort und Hashtag.")
+        _lc = einstellungen.lade()["lokal"]
+        _q = lokal.quelle_waehlen(_lc)
+        st.caption(f"Quelle: **instagrapi** mit dem Zweit-Account (höchstens {_lc['ig_max_anfragen']} Anfragen, "
+                   "mit Pausen; eine Suche dauert deshalb eine Weile)" if _q is not None and _q is not _hk else
+                   f"Quelle: **HikerAPI** (bezahlt, höchstens {_lc['hiker_max_anfragen']} Anfragen pro Suche)"
+                   if _q is _hk else "Quelle: **Websuche und Kontosuche**. Für Posts nach Ort in den Einstellungen "
+                   "instagrapi (Anmeldung nötig) oder HikerAPI wählen.")
         if st.form_submit_button("Suche starten", type="primary"):
             par.update(ort=ort, radius_km=radius, auswahl=auswahl or ["accounts"])
             try:
@@ -464,6 +467,17 @@ with reiter[6]:
             st.success(f"Token gehört zu {github.token_pruefen()}")
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
+
+    st.subheader("Lokal-Finder: Quelle")
+    quellen = {"instagrapi": "instagrapi mit dem Zweit-Account (kostenlos, mit Pausen, Sperrrisiko für den Zweit-Account)",
+               "hikerapi": "HikerAPI (bezahlt, Zweit-Account bleibt unberührt)",
+               "web": "Nur Websuche und Kontosuche (keine Posts nach Ort)"}
+    neu_cfg["lokal"]["quelle"] = st.radio("Quelle für Orte und Hashtags", list(quellen),
+                                          index=list(quellen).index(cfg["lokal"].get("quelle", "instagrapi")),
+                                          format_func=quellen.get)
+    neu_cfg["lokal"]["ig_max_anfragen"] = st.number_input(
+        "Höchstens so viele Instagram-Anfragen pro Suche (instagrapi)", 20, 2000,
+        int(cfg["lokal"]["ig_max_anfragen"]), step=10)
 
     st.subheader("HikerAPI für den Lokal-Finder (optional, bezahlt)")
     st.write("Instagram gibt Posts nach Ort oder Hashtag nicht mehr an normale Anmeldungen heraus. Mit einem "
