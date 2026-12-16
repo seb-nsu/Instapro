@@ -88,8 +88,10 @@ def volltext(i: dict) -> str:
 
 
 def uebernehmen(full_name: str) -> None:
-    """Status „übernommen“ und (je nach Einstellung) GitHub-Stern, damit die Landkarte es aufnimmt."""
+    """Status „übernommen“, Exportdatei für die Landkarte neu schreiben, je nach Einstellung GitHub-Stern."""
+    from .. import export
     db.ausfuehren("UPDATE repos SET status = 'uebernommen' WHERE full_name = ?", (full_name,))
+    export.landkarte_datei()
     if einstellungen.lade()["landkarte"]["stern_bei_uebernehmen"]:
         try:
             github.stern(full_name)
