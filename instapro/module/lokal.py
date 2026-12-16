@@ -132,7 +132,7 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
         quellen = [f"hashtag:{geo.hashtag_fuer(g['name'])}"]
         if f"orte:{g['name']}" not in erledigt:
             try:
-                orte = instagram.orte_suchen(g["name"])
+                orte = instagram.orte_suchen(g["name"], g["lat"], g["lon"])
             except instagram.NichtGefunden as e:
                 db.log(f"Lokal-Finder: Ortssuche {g['name']} nicht gefunden ({e})", "warnung")
                 orte = []
@@ -183,8 +183,11 @@ def _quelle_lesen(it, lauf_id, l, g, quelle, ort_info, f, zaehler, grenze, nur_a
         if post is None:
             break
         gelesen += 1
-        with instagram.fehlerbehandlung():
-            d = instagram.post_zu_dict(post)
+        if isinstance(post, dict):                     # Mobil-Schnittstelle: schon umgewandelt
+            d = post
+        else:
+            with instagram.fehlerbehandlung():
+                d = instagram.post_zu_dict(post)
         if d["ort"] and d["ort"].get("lat") is not None:
             km, bezug = geo.entfernung_km(l["lat"], l["lon"], d["ort"]["lat"], d["ort"]["lng"]), "ortsmarkierung"
         elif ort_info and ort_info.get("lat") is not None:
