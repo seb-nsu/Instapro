@@ -66,6 +66,8 @@ def main(argv: list[str] | None = None) -> int:
             datei = open(einstellungen.pfad("geplant.log"), "a", encoding="utf-8")  # noqa: SIM115
             sys.stdout = sys.stderr = datei
         n = worker.einmal(max_minuten=args.minuten)
+        from . import export
+        export.landkarte_datei()                  # Export für die Projektlandkarte beim täglichen Lauf
         print(f"{n} Aufträge bearbeitet")
         return 0
     if args.befehl == "link":

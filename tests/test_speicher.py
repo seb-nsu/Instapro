@@ -48,3 +48,18 @@ def test_repo_unsicher_und_nicht_vorhanden(monkeypatch):
     assert db.abfrage("SELECT * FROM repos") == []
     assert speicher.repo_merken("x/y", inhalt_url="u", fundort="link", stufe=1) == "x/y"
     assert db.eins("SELECT existiert FROM repos")["existiert"] == 0
+
+
+def test_landkarte_export(monkeypatch):
+    import json as _json
+    from instapro.quellen import github
+    monkeypatch.setattr(github, "stern", lambda n: True)
+    speicher.repo_merken("Foo/Bar", inhalt_url="u", fundort="caption", stufe=1, pruefen=False)
+    speicher.repo_merken("x/y", inhalt_url="u", fundort="caption", stufe=1, pruefen=False)
+    db.ausfuehren("UPDATE repos SET beschreibung='Tool', sprache='Python' WHERE full_name='foo/bar'")
+    merken.uebernehmen("foo/bar")                      # schreibt die Datei sofort
+    d = _json.loads(export.landkarte_pfad().read_text(encoding="utf-8"))
+    assert d["quelle"] == "Instapro"
+    assert [(f["full_name"], f["beschreibung"], f["sprache"]) for f in d["funde"]] == [("foo/bar", "Tool", "Python")]
+    assert export.landkarte_pfad().name == "landkarte_funde.json"
+    assert export.landkarte_pfad().parent == export.einstellungen.DATEN

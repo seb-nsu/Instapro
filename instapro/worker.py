@@ -190,6 +190,8 @@ def zeitplan() -> None:
         lokal.aufraeumen(int(cfg["datenschutz"]["loeschen_nach_tagen"]))
         from . import sicherung
         sicherung.sichern()
+        from . import export
+        export.landkarte_datei()
         db.meta_setze("aufraeumen_zuletzt", db.jetzt())
 
 

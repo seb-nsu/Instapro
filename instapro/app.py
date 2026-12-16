@@ -177,7 +177,8 @@ with reiter[2]:
             "archiviert": "ja" if r["archiviert"] else "",
         })
     st.caption(f"{len(gefiltert)} von {len(zeilen)} Repos. Stufe 3 und 4 bitte prüfen (aus Bild-/Tontext). "
-               "„übernommen“ setzt einen GitHub-Stern; die Projektlandkarte holt Sterne beim nächsten lokalen aktualisieren.ps1 (höchstens alle 6 Tage) in den Eingang.")
+               "„übernommen“ schreibt das Repo in daten\\landkarte_funde.json; die Projektlandkarte übernimmt die Datei "
+               "mit aktualisieren.ps1 -Funde (Befehl unter Einstellungen → Projektlandkarte).")
     if gefiltert:
         df = pd.DataFrame(gefiltert)
         bearbeitet = st.data_editor(
@@ -200,6 +201,7 @@ with reiter[2]:
                 if alt["extern"] != neu_["extern"]:
                     db.ausfuehren("UPDATE repos SET fuer_extern=? WHERE full_name=?",
                                   (int(neu_["extern"]), alt["_name"]))
+            export.landkarte_datei()
             st.rerun()
         gewaehlt = [df.iloc[i]["_name"] for i, v in enumerate(bearbeitet["wählen"]) if v]
         if k[1].button(f"⭐ Stern setzen ({len(gewaehlt)})", disabled=not gewaehlt):
@@ -514,7 +516,11 @@ with reiter[6]:
     st.subheader("Projektlandkarte")
     lm = neu_cfg["landkarte"]
     lm["pfad"] = st.text_input("Lokaler Ordner der Projektlandkarte (optional, sonst über GitHub)", lm["pfad"])
-    lm["stern_bei_uebernehmen"] = st.toggle("„übernommen“ setzt einen GitHub-Stern (Landkarte holt Sterne beim lokalen Aktualisieren)",
+    st.write("Übernommene Repos stehen in der Exportdatei. In die Landkarte übernehmen (PowerShell):")
+    st.code(export.landkarte_befehl(), language="powershell")
+    if st.button("Exportdatei jetzt schreiben"):
+        st.success(f"Geschrieben: {export.landkarte_datei()}")
+    lm["stern_bei_uebernehmen"] = st.toggle("„übernommen“ setzt zusätzlich einen GitHub-Stern",
                                             lm["stern_bei_uebernehmen"])
     lm["direkt_geteilte_sternen"] = st.toggle("Direkt geteilte GitHub-Links gleich übernehmen",
                                               lm["direkt_geteilte_sternen"])
