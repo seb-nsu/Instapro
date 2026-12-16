@@ -1,4 +1,102 @@
 # Instapro
 
-GitHub-Repos in Instagram, TikTok und YouTube finden, Inhalte merken und lokale Accounts im Umkreis finden.
-Läuft auf dem Windows-PC; das Handy teilt nur Links an einen Telegram-Bot.
+Instapro läuft auf deinem Windows-PC und hat drei Teile:
+
+1. **GitHub-Finder:** Sucht in Instagram-Posts und -Reels, TikToks und YouTube Shorts nach GitHub-Repos. Er liest die Beschreibung, Links, Kommentare, den Bio-Link, Text im Bild oder Video (OCR) und Gesprochenes (Whisper). Ganze Accounts wie `gittrend.io` liest er in Etappen komplett, danach nur noch neue Posts.
+2. **Lokal-Finder:** Findet Accounts, Posts, Reels und Videos rund um einen Ort, zum Beispiel Heilbronn mit 10 bis 60 km Umkreis. Es gibt acht zuschaltbare Filter, eine Notiz und einen Status pro Account und eine Anzeige „seit dem letzten Mal neu“.
+3. **Merken:** Jeder geteilte Link wird mit seinem Inhalt gespeichert (Beschreibung, Text im Video, Gesprochenes, Webseitentext) und ist per Volltext durchsuchbar.
+
+Auf dem Handy brauchst du nur Telegram. Du teilst Links an deinen eigenen Bot, der Bot antwortet nie. Alles andere passiert am PC. Links kannst du dort auch direkt einfügen, einzeln, viele auf einmal oder als Textdatei.
+
+## Installation
+
+1. Den Code nach `E:\Claude\Instapro` holen. Mit Git geht das über `git clone https://github.com/seb-nsu/Instapro E:\Claude\Instapro`. Ohne Git lädst du auf GitHub unter „Code → Download ZIP“ die Datei herunter und entpackst sie dort.
+2. **`installieren.bat` doppelklicken.** Das Skript holt uv und ein eigenes Python 3.12 in den Ordner. Danach installiert es die Pakete und den Browser für die Anmeldung und lädt die Modelle für Texterkennung und Whisper. Es legt eine Desktop-Verknüpfung „Instapro“ an und richtet den automatischen Lauf ein. Adminrechte sind nicht nötig, beim ersten Mal dauert es etwa 10 bis 15 Minuten.
+   - Die Spürnase ist privat. Ist Git mit deiner GitHub-Anmeldung eingerichtet, holt das Skript sie darüber. Sonst fragt es einmal nach einem GitHub-Token.
+3. Über **Instapro** auf dem Desktop starten. Die Oberfläche öffnet sich im Browser unter `http://127.0.0.1:8517` und ist nur auf diesem PC erreichbar.
+
+Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.bat` noch einmal ausführen.
+
+## Einrichtung (Reiter „Einstellungen“)
+
+1. **Instagram:** Den Namen des Zweit-Accounts eintragen und auf „Im Browser anmelden“ klicken. Es öffnet sich ein Fenster, in dem du dich normal anmeldest, auch mit Zwei-Faktor-Code. Instapro speichert nur die Session, nie das Passwort. **Nie den Hauptaccount verwenden.**
+2. **GitHub-Token:** Auf github.com unter Settings → Developer settings → Fine-grained tokens ein Token anlegen.
+   - Repository access: `instatool-eingang` und `Projektlandkarte`, bei Bedarf auch `Spuernase`.
+   - Rechte für `instatool-eingang`: Contents, Issues, Secrets, Workflows und Actions, jeweils Lesen und Schreiben.
+   - Rechte für `Projektlandkarte` und `Spuernase`: Contents, Lesen.
+   - Konto-Recht: Starring, Lesen und Schreiben.
+
+   Das Token landet in der Windows-Anmeldeinformationsverwaltung.
+3. **Telegram-Eingang:**
+   - In Telegram bei `@BotFather` mit `/newbot` einen Bot anlegen und das Token kopieren.
+   - Auf GitHub ein **privates** Repo `instatool-eingang` anlegen (leer, mit README).
+   - Dem neuen Bot eine beliebige Nachricht schicken.
+   - In Instapro das Bot-Token einfügen, „Chat-ID suchen“, deinen Chat wählen und „Eingang einrichten“ klicken.
+
+   Instapro legt dann im Eingangs-Repo den Workflow an und speichert Bot-Token und Chat-ID verschlüsselt als Secrets. Auf dem PC bleibt das Bot-Token nicht gespeichert.
+
+## So läuft es
+
+```
+Handy: Link teilen → Telegram-Bot
+GitHub Action (alle 3 h, im privaten Repo instatool-eingang): Nachrichten → Issues
+PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues holen → abarbeiten → Issue schließen
+```
+
+- **Der PC muss nicht laufen.** Telegram hebt Nachrichten 24 Stunden auf, die Action holt sie alle 3 Stunden ab und legt sie als Issues ab. Die Issues warten, bis der PC an ist.
+- Bei der Windows-Anmeldung und täglich um 12 Uhr (nachgeholt, falls der PC aus war) arbeitet Instapro alles im Hintergrund ab. Ist die Oberfläche offen, übernimmt das ihr eigener Worker.
+- Beobachtete Accounts prüft Instapro einmal am Tag auf neue Posts.
+- **Instagram fragt nur dein PC ab**, nie die Cloud. Zwischen den Anfragen liegen zufällige Pausen. Drosselt Instagram (429, „Please wait“), stoppt Instapro alle Instagram-Aufträge für 30 Minuten, bei Wiederholung länger. Andere Aufträge laufen weiter. Instapro versucht nicht, die Drosselung zu umgehen.
+
+## Reiter
+
+| Reiter | Inhalt |
+|---|---|
+| Übersicht | Zahlen, neueste Repos, Protokoll, „Eingang jetzt abrufen“ |
+| Links einfügen | Links, `@namen` oder Textdatei einreihen, Warteschlange |
+| Repos | Gefundene Repos mit Stufe, Fundort, Abgleich mit der Projektlandkarte, Status, Stern-Knopf, CSV |
+| Gemerkt | Volltextsuche über alles Gelesene, Status, Notiz, Kopierknopf |
+| Lokal-Finder | Ort, Umkreis, Auswahl, Filter, letzte Suchen, Accounts mit Status und Notiz, CSV |
+| Accounts | Beobachtete Accounts, Stand des Archivs |
+| Einstellungen | Anmeldung, Token, Telegram-Assistent, Analyse-Modus, Pausen, Datenschutz |
+
+**Stufen der Repo-Funde:**
+- 1: sicherer Link
+- 2: `github.com/…` als Text, Bio oder Kommentar
+- 3: aus Bild- oder Tontext, bitte prüfen
+- 4: `besitzer/repo` ohne Domain, nur behalten, wenn es das Repo gibt
+
+**Projektlandkarte:** Setzt du ein Repo auf „übernommen“, vergibt Instapro einen GitHub-Stern. Die Landkarte holt deine Sterne täglich in ihren Eingang. Für `extern.json` markierte Repos bekommen einen fertigen Befehl `landkarte.py --extern-neu …` zum Kopieren. Instapro schreibt nie selbst in die Landkarte.
+
+**Lokal-Finder-Filter:** Zeitraum, Typ, höchstens N Posts pro Account, Reichweite, Stichworte und Ausschluss, Werbung, Entfernungsring, Person oder Unternehmen. Jeder Filter hat drei Stellungen:
+- *aus*
+- *vorher*: wirkt schon beim Suchen und spart Anfragen
+- *nachher*: alles wird gespeichert, nur die Anzeige filtert
+
+„Person oder Unternehmen“ braucht eine Profilabfrage pro Account und läuft deshalb zuletzt.
+
+## Sicherheit und Datenschutz
+
+- Alles Veränderliche liegt in `daten\`: Datenbank, Instagram-Session, Sicherungen und Einstellungen. Der Ordner steht in `.gitignore` und landet nie im öffentlichen Repo. Den Instapro-Ordner nicht in OneDrive legen. BitLocker für das Laufwerk wird empfohlen.
+- GitHub-Token in der Windows-Anmeldeinformationsverwaltung, Bot-Token nur als Secret im privaten Eingangs-Repo. Tokens und Cookies werden im Protokoll geschwärzt.
+- Gefundene Repos, Skripte und Prompts werden **nie ausgeführt**, nur angezeigt.
+- Der Bot nimmt nur Nachrichten aus deinem Chat an, alle anderen werden verworfen. Influencer-Daten gehen nie über Telegram, die Eingangs-Issues nennen beim Schließen nur Repo-Links.
+- E-Mail-Adressen und Telefonnummern entfernt Instapro vor dem Speichern. Lokal-Daten ohne Status oder Notiz werden nach der eingestellten Frist gelöscht, dazu gibt es Löschknöpfe.
+- Instapro sichert die Datenbank täglich nach `daten\sicherung\` und behält die letzten 7 Sicherungen.
+
+## Ordner
+
+```
+instapro\          Programm (app.py Oberfläche, worker.py Warteschlange, module\ die drei Teile)
+eingang-action\    Telegram → Issues (Vorlage; der Assistent legt sie im Eingangs-Repo an)
+tests\             Prüfungen ohne Netz
+daten\             deine Daten (nicht im Repo)
+werkzeuge\         uv, Python, Browser, Modelle (nicht im Repo)
+```
+
+## Entwickeln
+
+```
+.venv\Scripts\python -m pip install pytest
+.venv\Scripts\python -m pytest -q
+```

@@ -1,0 +1,273 @@
+"""Warteschlange und Hintergrund-Worker.
+
+Aufträge kommen von der Oberfläche (eingefügte Links, Textdatei, Lokal-Suche), aus dem
+Telegram-Eingang (GitHub-Issues) und von beobachteten Accounts. Der Worker arbeitet sie
+nacheinander ab. Bei Instagram-Drosselung bleiben Instagram-Aufträge liegen, andere laufen weiter.
+"""
+from __future__ import annotations
+
+import threading
+import time
+import traceback
+from datetime import datetime, timedelta, timezone
+
+from . import db, einstellungen, links, pacing
+from .module import github_finder, lokal, merken
+from .quellen import github, instagram
+
+MAX_VERSUCHE = 3
+
+
+# -------------------------------------------------------------- Aufträge ----
+
+def neu(art: str, eingabe: str, quelle: str = "pc", issue_nr: int | None = None) -> int | None:
+    """Legt einen Auftrag an. Gleiche offene Aufträge werden nicht doppelt angelegt."""
+    if db.eins("SELECT 1 FROM auftraege WHERE art = ? AND eingabe = ? AND status IN ('wartend', 'laeuft')",
+               (art, eingabe)):
+        return None
+    if issue_nr is not None and db.eins("SELECT 1 FROM auftraege WHERE issue_nr = ?", (issue_nr,)):
+        return None
+    jetzt = db.jetzt()
+    return db.ausfuehren("INSERT INTO auftraege (art, eingabe, quelle, issue_nr, erstellt, aktualisiert) "
+                         "VALUES (?, ?, ?, ?, ?, ?)", (art, eingabe, quelle, issue_nr, jetzt, jetzt))
+
+
+def links_einreihen(text: str, quelle: str = "pc", issue_nr: int | None = None) -> int:
+    """Alle Links aus einem Text als Aufträge anlegen. Gibt die Zahl neuer Aufträge zurück."""
+    n = 0
+    eingaben = links.eingaben_aus_text(text)
+    for i, url in enumerate(eingaben):
+        z = links.erkenne(url)
+        if not z:
+            continue
+        art = "account" if z.art == "account" else "link"
+        if neu(art, z.url, quelle, issue_nr if i == 0 else None):
+            n += 1
+    return n
+
+
+def _ist_instagram(a: dict) -> bool:
+    if a["art"] == "lokal":
+        return True
+    z = links.erkenne(a["eingabe"])
+    return bool(z and z.plattform == "instagram")
+
+
+def naechster_auftrag() -> dict | None:
+    offen = db.abfrage("SELECT * FROM auftraege WHERE status = 'wartend' ORDER BY "
+                       "CASE art WHEN 'link' THEN 0 WHEN 'account' THEN 1 ELSE 2 END, aktualisiert, id LIMIT 50")
+    gesperrt = pacing.gesperrt_bis() is not None
+    for a in offen:
+        if gesperrt and _ist_instagram(a):
+            continue
+        return a
+    return None
+
+
+def _setze(a_id: int, **felder) -> None:
+    felder["aktualisiert"] = db.jetzt()
+    db.ausfuehren(f"UPDATE auftraege SET {', '.join(f'{k} = ?' for k in felder)} WHERE id = ?",
+                  (*felder.values(), a_id))
+
+
+def bearbeite(a: dict) -> None:
+    _setze(a["id"], status="laeuft", versuche=a["versuche"] + 1)
+    try:
+        ergebnis, fertig = _ausfuehren(a)
+    except pacing.Gesperrt as e:
+        _setze(a["id"], status="wartend", fehler=str(e), versuche=a["versuche"])
+        return
+    except instagram.NichtAngemeldet as e:
+        _setze(a["id"], status="wartend", fehler=str(e), versuche=a["versuche"])
+        db.log(str(e), "warnung")
+        raise
+    except Exception as e:  # noqa: BLE001
+        db.log(f"Auftrag {a['id']} fehlgeschlagen: {e}\n{traceback.format_exc(limit=3)}", "fehler")
+        status = "fehler" if a["versuche"] + 1 >= MAX_VERSUCHE else "wartend"
+        _setze(a["id"], status=status, fehler=str(e)[:500])
+        if status == "fehler":
+            _eingang_abschliessen(a, f"Fehler: {e}")
+        return
+    if fertig:
+        _setze(a["id"], status="fertig", ergebnis=ergebnis, fehler=None)
+        _eingang_abschliessen(a, ergebnis)
+    else:                                                # fortsetzbar: hinten anstellen
+        _setze(a["id"], status="wartend", ergebnis=ergebnis, versuche=0)
+
+
+def _ausfuehren(a: dict) -> tuple[str, bool]:
+    if a["art"] == "lokal":
+        return lokal.lauf(int(a["eingabe"]))
+    z = links.erkenne(a["eingabe"])
+    if z is None:
+        raise ValueError("kein Link")
+    if z.plattform in {"tiktok", "youtube", "web"} and links.ist_kurz(z.url):
+        from .quellen import web
+        z = links.erkenne(web.aufloesen(z.url)) or z
+    if a["art"] == "account":
+        if z.plattform == "instagram":
+            erg, fertig = github_finder.instagram_account(z.kennung)
+        else:
+            erg, fertig = github_finder.video_account(z)
+        return erg.kurz() + _repo_liste(erg.repos), fertig
+    if z.plattform == "instagram":
+        erg = github_finder.instagram_beitrag(z.kennung, quelle_url=z.url)
+    elif z.plattform in {"tiktok", "youtube"}:
+        erg = github_finder.video_beitrag(z)
+    elif z.plattform == "github":
+        erg = merken.github_link(z, a["quelle"])
+    else:
+        erg = merken.webseite(z)
+    return erg.kurz() + _repo_liste(erg.repos), True
+
+
+def _repo_liste(repos: list[str]) -> str:
+    return ("\n" + "\n".join(f"https://github.com/{r}" for r in repos[:30])) if repos else ""
+
+
+def _eingang_abschliessen(a: dict, notiz: str) -> None:
+    if not a.get("issue_nr"):
+        return
+    repo = einstellungen.lade()["eingang"]["repo"]
+    if not repo:
+        return
+    try:                                   # Notiz nennt nur Repos, keine Influencer-Daten
+        github.eingang_schliessen(repo, a["issue_nr"], "Erledigt von Instapro.\n" + notiz if "github.com" in notiz
+                                  else "Erledigt von Instapro.")
+    except Exception as e:  # noqa: BLE001
+        db.log(f"Eingang-Issue {a['issue_nr']} nicht geschlossen: {e}", "warnung")
+
+
+# ------------------------------------------------------- Eingang/Zeitplan ----
+
+def eingang_abholen() -> int:
+    """Holt geteilte Links aus dem Eingangs-Repo (Issues der Telegram-Action)."""
+    repo = einstellungen.lade()["eingang"]["repo"]
+    if not repo:
+        return 0
+    n = 0
+    for issue in github.eingang_issues(repo):
+        text = f"{issue['titel']}\n{issue['text']}"
+        if not links.eingaben_aus_text(text):
+            github.eingang_schliessen(repo, issue["nr"], "Kein Link gefunden.")
+            continue
+        n += links_einreihen(text, "telegram", issue["nr"])
+    db.meta_setze("eingang_zuletzt", db.jetzt())
+    if n:
+        db.log(f"{n} neue Links aus dem Eingang")
+    return n
+
+
+def beobachtete_einreihen() -> int:
+    """Täglicher Lauf: alle aktiven beobachteten Accounts einmal einreihen."""
+    n = 0
+    for b in db.abfrage("SELECT * FROM beobachtet WHERE aktiv = 1"):
+        url = {"instagram": f"https://www.instagram.com/{b['name']}/",
+               "tiktok": f"https://www.tiktok.com/@{b['name']}",
+               "youtube": f"https://www.youtube.com/{b['name']}"}.get(b["plattform"])
+        if url and neu("account", url, "beobachtet"):
+            n += 1
+    db.meta_setze("beobachtet_zuletzt", db.jetzt())
+    return n
+
+
+def _faellig(schluessel: str, minuten: float) -> bool:
+    w = db.meta_hole(schluessel)
+    return not w or datetime.fromisoformat(w) < datetime.now(timezone.utc) - timedelta(minutes=minuten)
+
+
+def zeitplan() -> None:
+    cfg = einstellungen.lade()
+    if cfg["eingang"]["repo"] and _faellig("eingang_zuletzt", float(cfg["eingang"]["abruf_minuten"])):
+        try:
+            eingang_abholen()
+        except Exception as e:  # noqa: BLE001
+            db.log(f"Eingang nicht abrufbar: {e}", "warnung")
+            db.meta_setze("eingang_zuletzt", db.jetzt())
+    if _faellig("beobachtet_zuletzt", 24 * 60):
+        beobachtete_einreihen()
+    if _faellig("aufraeumen_zuletzt", 24 * 60):
+        lokal.aufraeumen(int(cfg["datenschutz"]["loeschen_nach_tagen"]))
+        from . import sicherung
+        sicherung.sichern()
+        db.meta_setze("aufraeumen_zuletzt", db.jetzt())
+
+
+# ------------------------------------------------------------------ Lauf ----
+
+class Worker(threading.Thread):
+    """Läuft im Hintergrund der Oberfläche oder allein (`instapro worker`)."""
+
+    def __init__(self) -> None:
+        super().__init__(daemon=True, name="instapro-worker")
+        self.halt = threading.Event()
+        self.pause = threading.Event()
+        self.aktuell: dict | None = None
+
+    def run(self) -> None:
+        # Aufträge, die beim letzten Beenden mitten im Lauf waren, wieder freigeben
+        db.ausfuehren("UPDATE auftraege SET status = 'wartend' WHERE status = 'laeuft'")
+        while not self.halt.is_set():
+            db.meta_setze("worker_herzschlag", db.jetzt())
+            try:
+                if not self.pause.is_set():
+                    zeitplan()
+                    a = naechster_auftrag()
+                    if a:
+                        self.aktuell = a
+                        try:
+                            bearbeite(a)
+                        except instagram.NichtAngemeldet:
+                            self.pause.set()       # erst nach Anmeldung weiter
+                        finally:
+                            self.aktuell = None
+                        continue
+            except Exception as e:  # noqa: BLE001
+                db.log(f"Worker-Fehler: {e}", "fehler")
+            self.halt.wait(5)
+
+    def stop(self) -> None:
+        self.halt.set()
+
+
+def anderer_worker_aktiv() -> bool:
+    """True, wenn gerade die Oberfläche mit ihrem Worker läuft (Herzschlag jünger als 2 Minuten)."""
+    return not _faellig("worker_herzschlag", 2)
+
+
+def einmal(bis_leer: bool = True, max_auftraege: int = 1000, max_minuten: float = 120) -> int:
+    """Ohne Thread: Zeitplan und Aufträge abarbeiten (für die geplante Windows-Aufgabe)."""
+    if anderer_worker_aktiv():
+        db.log("Die Oberfläche arbeitet schon, geplanter Lauf übersprungen.")
+        return 0
+    import time as _t
+    ende = _t.monotonic() + max_minuten * 60
+    zeitplan()
+    n = 0
+    while n < max_auftraege and _t.monotonic() < ende:
+        db.meta_setze("worker_herzschlag", db.jetzt())
+        a = naechster_auftrag()
+        if not a:
+            break
+        try:
+            bearbeite(a)
+        except instagram.NichtAngemeldet:
+            break
+        n += 1
+        if not bis_leer:
+            break
+    return n
+
+
+def status() -> dict:
+    zahlen = {r["status"]: r["n"] for r in db.abfrage("SELECT status, COUNT(*) AS n FROM auftraege GROUP BY status")}
+    bis = pacing.gesperrt_bis()
+    return {"auftraege": zahlen, "gesperrt_bis": bis.isoformat() if bis else None,
+            "eingang_zuletzt": db.meta_hole("eingang_zuletzt")}
+
+
+def lokal_starten(parameter: dict) -> int:
+    lauf_id = lokal.neuer_lauf(parameter)
+    neu("lokal", str(lauf_id), "pc")
+    return lauf_id
+

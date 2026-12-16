@@ -1,0 +1,401 @@
+"""Modul 1: GitHub-Repos in Posts, Reels und Videos finden.
+
+Quellen je Beitrag (je nach Modus):
+- schnell:      Beschreibung, Links, Kommentare
+- standard:     + Text im Bild/Video (OCR), Gesprochenes (Whisper), Bio-Link des Accounts
+- vollstaendig: + verlinkte Webseiten lesen, mehr Kommentare
+
+Gefundene Repos werden nur gespeichert und angezeigt, nie geklont oder ausgeführt.
+"""
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass, field
+
+from .. import db, einstellungen, links, pacing
+from ..links import Ziel
+from ..quellen import instagram, video, web
+from . import speicher
+
+LINK_IN_BIO = re.compile(r"link\s*(in|im|in der|in my)?\s*(bio|profil)|👆|☝️|🔗\s*bio", re.I)
+
+
+@dataclass
+class Ergebnis:
+    url: str
+    repos: list[str] = field(default_factory=list)
+    hinweise: list[str] = field(default_factory=list)
+
+    def kurz(self) -> str:
+        teile = [f"{len(self.repos)} Repo(s)"] + self.hinweise
+        return "; ".join(teile)
+
+
+def _cfg() -> dict:
+    return einstellungen.lade()["github_finder"]
+
+
+def _modus_flags(cfg: dict) -> dict:
+    modus = cfg.get("modus", "standard")
+    return {
+        "ocr": modus in {"standard", "vollstaendig"} and cfg.get("ocr", True),
+        "audio": modus in {"standard", "vollstaendig"} and cfg.get("audio", True),
+        "bio": modus in {"standard", "vollstaendig"},
+        "web": modus == "vollstaendig",
+        "kommentare": int(cfg.get("kommentare", 5)) * (4 if modus == "vollstaendig" else 1),
+    }
+
+
+# ------------------------------------------------------------- Textsuche ----
+
+class Sammler:
+    """Sammelt Funde aus verschiedenen Texten eines Beitrags."""
+
+    def __init__(self, url: str, plattform: str, autor: str):
+        self.url, self.plattform, self.autor = url, plattform, autor
+        self.funde: dict[tuple[str, str], dict] = {}
+
+    def text(self, text: str, fundort: str, *, ocr: bool = False, zeit_s: float | None = None,
+             mindest_stufe: int = 1) -> None:
+        if not text:
+            return
+        for f in links.github_repos(text, ocr=ocr):
+            stufe = max(f.stufe, mindest_stufe)
+            key = (f.full_name, fundort)
+            alt = self.funde.get(key)
+            if alt is None or stufe < alt["stufe"]:
+                self.funde[key] = {"repo": f.full_name, "fundort": fundort, "stufe": stufe, "zeit_s": zeit_s,
+                                   "auszug": _auszug(text, f.anzeige)}
+
+    def kurz_links(self, text: str, fundort: str) -> list[str]:
+        """Löst Kurz-URLs im Text auf und prüft die Ziele. Gibt Nicht-GitHub-Ziele zurück."""
+        andere = []
+        for u in links.urls_in(text):
+            u = links.entferne_weiterleitung(u)
+            if links.github_repos(u):
+                continue
+            ziel = web.aufloesen(u) if links.ist_kurz(u) else u
+            if links.github_repos(ziel):
+                self.text(ziel, fundort)
+            elif not any(h in ziel for h in ("instagram.com", "tiktok.com", "youtube.com", "facebook.com")):
+                andere.append(ziel)
+        return andere
+
+    def speichern(self) -> list[str]:
+        out = []
+        for f in sorted(self.funde.values(), key=lambda x: x["stufe"]):
+            name = speicher.repo_merken(f["repo"], inhalt_url=self.url, fundort=f["fundort"], stufe=f["stufe"],
+                                        plattform=self.plattform, autor=self.autor, zeit_s=f["zeit_s"],
+                                        auszug=f["auszug"])
+            if name and name not in out:
+                out.append(name)
+        return out
+
+
+def _auszug(text: str, treffer: str) -> str:
+    i = text.lower().find(treffer.lower())
+    if i < 0:
+        return text[:160]
+    return text[max(0, i - 80): i + len(treffer) + 80].replace("\n", " ")
+
+
+def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder: list[str] = (),
+                      ytdlp_url: str | None = None) -> tuple[str, str]:
+    """OCR und Whisper über Bilder und Videos. Gibt (ocr_text, transkript) zurück."""
+    cfg = _cfg()
+    ocr_teile, audio_teile = [], []
+    if not (flags["ocr"] or flags["audio"]):
+        return "", ""
+    from ..analyse import audio, ocr
+    if flags["ocr"]:
+        for b in bilder[:10]:
+            try:
+                import requests
+                r = requests.get(b, timeout=30)
+                r.raise_for_status()
+                t = ocr.lies_bild(r.content)
+                if t:
+                    ocr_teile.append(t)
+                    s.text(t, "ocr", ocr=True, mindest_stufe=2)
+            except Exception as e:  # noqa: BLE001
+                db.log(f"Bild nicht lesbar: {e}", "warnung")
+    quellen = [("direkt", v) for v in videos[:5]] + ([("ytdlp", ytdlp_url)] if ytdlp_url else [])
+    for art, v in quellen:
+        with video.temp_ordner() as ordner:
+            try:
+                datei = video.lade_direkt(v, ordner / "video.mp4") if art == "direkt" else video.lade_ytdlp(v, ordner)
+            except Exception as e:  # noqa: BLE001
+                db.log(f"Video nicht ladbar: {e}", "warnung")
+                continue
+            if not datei:
+                continue
+            if flags["ocr"]:
+                for sek, t in ocr.lies_video(datei, float(cfg["frame_abstand_s"])):
+                    ocr_teile.append(f"[{sek:.0f}s] {t}")
+                    s.text(t, "ocr", ocr=True, zeit_s=sek, mindest_stufe=2)
+            if flags["audio"]:
+                try:
+                    saetze = audio.transkribiere(datei, cfg["whisper_modell"])
+                except Exception as e:  # noqa: BLE001
+                    db.log(f"Spracherkennung fehlgeschlagen: {e}", "warnung")
+                    saetze = []
+                for sek, t in saetze:
+                    audio_teile.append(f"[{sek:.0f}s] {t}")
+                ganz = " ".join(t for _, t in saetze)
+                s.text(ganz, "audio", ocr=True, mindest_stufe=3)
+    return "\n".join(ocr_teile), "\n".join(audio_teile)
+
+
+def _webseiten(s: Sammler, urls: list[str]) -> str:
+    teile = []
+    for u in urls[:5]:
+        seite = web.lies(u)
+        if seite["fehler"]:
+            continue
+        teile.append(f"# {seite['titel']}\n{seite['text'][:5000]}")
+        for l in seite["links"]:
+            if links.github_repos(l):
+                s.text(l, "web", mindest_stufe=3)
+    return "\n\n".join(teile)
+
+
+def _bio(s: Sammler, profil: dict) -> None:
+    """Bio-Text und Bio-Link (auch Linktree u. ä.) eines Accounts nach Repos durchsuchen."""
+    s.text(profil.get("bio", ""), "bio", mindest_stufe=2)
+    link = profil.get("externer_link") or ""
+    if not link:
+        return
+    ziel = web.aufloesen(link) if links.ist_kurz(link) else link
+    if links.github_repos(ziel):
+        s.text(ziel, "bio", mindest_stufe=2)
+        return
+    if links.github_besitzer_link(ziel):
+        return                                          # nur ein Profil, kein bestimmtes Repo
+    seite = web.lies(ziel)
+    for l in seite["links"]:
+        s.text(l, "bio", mindest_stufe=2)
+
+
+# ---------------------------------------------------------- Einzelbeitrag ----
+
+def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_cache: dict | None = None,
+                      quelle_url: str | None = None) -> Ergebnis:
+    cfg = _cfg()
+    flags = _modus_flags(cfg)
+    hinweise = []
+    try:
+        d = post_daten or instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"])
+    except instagram.NichtAngemeldet:
+        d = _instagram_ohne_login(shortcode)
+        hinweise.append("ohne Anmeldung gelesen (nur Beschreibung)")
+    if post_daten is not None and flags["kommentare"] and "kommentar_liste" not in d:
+        d["kommentar_liste"] = []
+    url = quelle_url or d["url"]
+    s = Sammler(url, "instagram", d.get("autor", ""))
+    s.text(d.get("caption", ""), "caption")
+    s.text(d.get("alt_text", ""), "ocr", ocr=True, mindest_stufe=3)
+    andere = s.kurz_links(d.get("caption", ""), "link")
+    kommentar_text = []
+    for k in d.get("kommentar_liste", []):
+        fundort = "kommentar_autor" if k["vom_autor"] else "kommentar"
+        s.text(k["text"], fundort, mindest_stufe=1 if k["vom_autor"] else 2)
+        andere += s.kurz_links(k["text"], fundort) if k["vom_autor"] else []
+        kommentar_text.append(f"{k['autor']}: {k['text']}")
+    ocr_text, transkript = _medien_auswerten(s, flags, videos=d.get("videos", []), bilder=d.get("bilder", []))
+    if flags["bio"] and d.get("autor") and (LINK_IN_BIO.search(d.get("caption", "")) or not s.funde):
+        try:
+            cache = profil_cache if profil_cache is not None else {}
+            if d["autor"] not in cache:
+                cache[d["autor"]] = _profil_mit_cache(d["autor"])
+            _bio(s, cache[d["autor"]])
+        except (instagram.NichtAngemeldet, instagram.NichtGefunden) as e:
+            hinweise.append(f"Bio nicht lesbar: {e}")
+    webtext = _webseiten(s, andere) if flags["web"] else ""
+    speicher.inhalt_speichern({
+        "url": url, "plattform": "instagram", "autor": d.get("autor"), "datum": d.get("datum"),
+        "typ": d.get("typ"), "caption": d.get("caption"), "kommentare": "\n".join(kommentar_text),
+        "ocr_text": ocr_text, "transkript": transkript, "webtext": webtext,
+    })
+    repos = s.speichern()
+    db.ausfuehren("INSERT OR IGNORE INTO gesehen (plattform, kennung, account, erstellt) VALUES (?, ?, ?, ?)",
+                  ("instagram", d.get("shortcode") or shortcode, d.get("autor"), db.jetzt()))
+    return Ergebnis(url, repos, hinweise)
+
+
+def _profil_mit_cache(name: str) -> dict:
+    schluessel = f"profil:{name}"
+    if (p := db.cache_hole(schluessel, db.TAG)) is not None:
+        return p
+    p = instagram.profil(name)
+    db.cache_setze(schluessel, p)
+    return p
+
+
+def _instagram_ohne_login(shortcode: str) -> dict:
+    """Nur für einzelne öffentliche Posts ohne Anmeldung: Beschreibung über Scrapling (og:description).
+
+    Wird nie bei einer Drosselung benutzt (dann stoppt Instapro).
+    """
+    pacing.pruefe()
+    url = f"https://www.instagram.com/p/{shortcode}/"
+    try:
+        from scrapling.fetchers import StealthyFetcher
+        seite = StealthyFetcher.fetch(url, headless=True, network_idle=True)
+        beschr = seite.css('meta[property="og:description"]::attr(content)').get() or ""
+        titel = seite.css('meta[property="og:title"]::attr(content)').get() or ""
+    except Exception as e:  # noqa: BLE001
+        raise RuntimeError(f"Post ohne Anmeldung nicht lesbar: {e}") from e
+    autor = ""
+    m = re.search(r"-\s*([A-Za-z0-9._]{1,30}) (?:on|am) ", beschr) or re.match(r"([A-Za-z0-9._]{1,30}) (?:on|auf) ",
+                                                                             titel)
+    if m:
+        autor = m.group(1)
+    caption = re.sub(r"^.*?:\s*[\"“]", "", beschr, count=1).rstrip("\"”")
+    return {"shortcode": shortcode, "url": url, "typ": "", "autor": autor, "caption": caption,
+            "videos": [], "bilder": [], "kommentar_liste": []}
+
+
+def video_beitrag(ziel: Ziel) -> Ergebnis:
+    """TikTok oder YouTube (Shorts): Titel, Beschreibung, Untertitel, OCR und Ton."""
+    flags = _modus_flags(_cfg())
+    i = video.info(ziel.url)
+    url = i.get("url") or ziel.url
+    s = Sammler(url, ziel.plattform, i.get("autor", ""))
+    s.text(i["titel"], "caption")
+    s.text(i["beschreibung"], "caption")
+    andere = s.kurz_links(i["beschreibung"], "link")
+    untertitel = ""
+    if ziel.plattform == "youtube":
+        yt = web.youtube_text(url)
+        if yt.get("hat_untertitel"):
+            untertitel = yt["text"]
+            s.text(untertitel, "audio", ocr=True, mindest_stufe=3)
+            flags = {**flags, "audio": False}
+    ocr_text, transkript = _medien_auswerten(s, flags, ytdlp_url=url)
+    webtext = _webseiten(s, andere) if flags["web"] else ""
+    speicher.inhalt_speichern({
+        "url": url, "plattform": ziel.plattform, "autor": i.get("autor"), "datum": i.get("datum"),
+        "typ": "video", "titel": i["titel"], "caption": i["beschreibung"], "ocr_text": ocr_text,
+        "transkript": transkript or untertitel, "webtext": webtext,
+    })
+    repos = s.speichern()
+    db.ausfuehren("INSERT OR IGNORE INTO gesehen (plattform, kennung, account, erstellt) VALUES (?, ?, ?, ?)",
+                  (ziel.plattform, i.get("id") or ziel.kennung, i.get("autor"), db.jetzt()))
+    return Ergebnis(url, repos)
+
+
+# -------------------------------------------------------------- Accounts ----
+
+def instagram_account(name: str) -> tuple[Ergebnis, bool]:
+    """Liest einen Account: erst neue Posts, dann das Archiv weiter. Gibt (Ergebnis, fertig) zurück.
+
+    `fertig` ist False, wenn das Archiv noch nicht vollständig gelesen ist; der Auftrag läuft dann
+    beim nächsten Mal weiter (Stand in `meta`).
+    """
+    import json
+    cfg = _cfg()
+    flags = _modus_flags(cfg)
+    budget = int(cfg["max_posts_pro_lauf"])
+    erg = Ergebnis(f"https://www.instagram.com/{name}/")
+    profil_cache: dict = {}
+    db.ausfuehren("INSERT OR IGNORE INTO beobachtet (plattform, name) VALUES ('instagram', ?)", (name,))
+    beob = db.eins("SELECT * FROM beobachtet WHERE plattform = 'instagram' AND name = ?", (name,))
+
+    try:
+        profil_cache[name] = _profil_mit_cache(name)
+        _bio_fuer_account(name, profil_cache[name], erg)
+    except instagram.NichtGefunden as e:
+        erg.hinweise.append(f"Account nicht gefunden: {e}")
+        return erg, True
+
+    def bearbeite(p) -> None:
+        nonlocal budget
+        if p.is_video or p.typename == "GraphSidecar":
+            pacing.warte()                      # Video-URLs brauchen eine weitere Anfrage
+        with instagram.fehlerbehandlung():
+            d = instagram.post_zu_dict(p, mit_medien=True)
+        d["kommentar_liste"] = instagram.kommentare_von(p, flags["kommentare"]) if flags["kommentare"] else []
+        r = instagram_beitrag(p.shortcode, post_daten=d, profil_cache=profil_cache)
+        erg.repos += [x for x in r.repos if x not in erg.repos]
+        budget -= 1
+
+    def bekannt(code: str) -> bool:
+        return db.eins("SELECT 1 FROM gesehen WHERE plattform='instagram' AND kennung=?", (code,)) is not None
+
+    # 1) Neue Posts oben: bis 3 bekannte (nicht angeheftete) in Folge
+    if beob and (beob["archiv_fertig"] or db.meta_hole(f"archiv:instagram:{name}")):
+        it, _ = instagram.profil_posts(name)
+        bekannte_in_folge = 0
+        while budget > 0 and bekannte_in_folge < 3:
+            p = instagram.naechster(it)
+            if p is None:
+                break
+            if bekannt(p.shortcode):
+                if not instagram._sicher(lambda: p.is_pinned):
+                    bekannte_in_folge += 1
+                continue
+            bekannte_in_folge = 0
+            bearbeite(p)
+
+    # 2) Archiv weiterlesen
+    fertig = bool(beob and beob["archiv_fertig"])
+    if not fertig and budget > 0:
+        stand = db.meta_hole(f"archiv:instagram:{name}")
+        it, _ = instagram.profil_posts(name, json.loads(stand) if stand else None)
+        while budget > 0:
+            p = instagram.naechster(it)
+            if p is None:
+                fertig = True
+                break
+            if not bekannt(p.shortcode):
+                bearbeite(p)
+            db.meta_setze(f"archiv:instagram:{name}", json.dumps(it.freeze()._asdict()))
+        if fertig:
+            db.meta_setze(f"archiv:instagram:{name}", "")
+            db.ausfuehren("UPDATE beobachtet SET archiv_fertig = 1 WHERE plattform='instagram' AND name=?", (name,))
+    db.ausfuehren("UPDATE beobachtet SET zuletzt_gelaufen = ? WHERE plattform='instagram' AND name=?",
+                  (db.jetzt(), name))
+    erg.hinweise.append("Archiv vollständig" if fertig else "Archiv wird beim nächsten Lauf fortgesetzt")
+    return erg, fertig
+
+
+def _bio_fuer_account(name: str, profil: dict, erg: Ergebnis) -> None:
+    s = Sammler(f"https://www.instagram.com/{name}/", "instagram", name)
+    _bio(s, profil)
+    erg.repos += [x for x in s.speichern() if x not in erg.repos]
+
+
+def video_account(ziel: Ziel) -> tuple[Ergebnis, bool]:
+    """TikTok- oder YouTube-Kanal über yt-dlp (flache Liste), neueste zuerst, nur Ungesehenes."""
+    import yt_dlp
+    cfg = _cfg()
+    budget = int(cfg["max_posts_pro_lauf"])
+    url = ziel.url + ("/shorts" if ziel.plattform == "youtube" and not ziel.url.endswith("/shorts") else "")
+    with yt_dlp.YoutubeDL({"quiet": True, "extract_flat": True, "playlistend": 2000}) as ydl:
+        liste = ydl.extract_info(url, download=False) or {}
+    eintraege = [e for e in (liste.get("entries") or []) if e and e.get("id")]
+    erg = Ergebnis(ziel.url)
+    db.ausfuehren("INSERT OR IGNORE INTO beobachtet (plattform, name) VALUES (?, ?)", (ziel.plattform, ziel.kennung))
+    offen = [e for e in eintraege
+             if not db.eins("SELECT 1 FROM gesehen WHERE plattform=? AND kennung=?", (ziel.plattform, e["id"]))]
+    for e in offen[:budget]:
+        vurl = e.get("url") or e.get("webpage_url")
+        if not vurl or not vurl.startswith("http"):
+            vurl = (f"https://www.youtube.com/shorts/{e['id']}" if ziel.plattform == "youtube"
+                    else f"https://www.tiktok.com/@{ziel.kennung}/video/{e['id']}")
+        z = links.erkenne(vurl)
+        try:
+            r = video_beitrag(z)
+            erg.repos += [x for x in r.repos if x not in erg.repos]
+        except Exception as ex:  # noqa: BLE001
+            db.log(f"Video übersprungen {vurl}: {ex}", "warnung")
+        db.ausfuehren("INSERT OR IGNORE INTO gesehen (plattform, kennung, account, erstellt) VALUES (?, ?, ?, ?)",
+                      (ziel.plattform, e["id"], ziel.kennung, db.jetzt()))
+    fertig = len(offen) <= budget
+    if fertig:
+        db.ausfuehren("UPDATE beobachtet SET archiv_fertig = 1 WHERE plattform=? AND name=?",
+                      (ziel.plattform, ziel.kennung))
+    db.ausfuehren("UPDATE beobachtet SET zuletzt_gelaufen = ? WHERE plattform=? AND name=?",
+                  (db.jetzt(), ziel.plattform, ziel.kennung))
+    erg.hinweise.append(f"{min(len(offen), budget)} neue Videos gelesen" + ("" if fertig else ", Rest folgt"))
+    return erg, fertig

@@ -1,0 +1,28 @@
+# Instapro
+
+Windows-Desktop-Werkzeug (Streamlit-Oberfläche + Hintergrund-Worker): GitHub-Repos in Instagram/TikTok/YouTube
+finden, Inhalte merken (Volltext), lokale Instagram-Accounts im Umkreis finden. Eingang vom Handy über
+Telegram → GitHub Action → Issues im privaten Repo `instatool-eingang`. Python 3.12.
+
+## Befehle
+
+- Prüfen: `python -m pytest -q` (ohne Netz)
+- Starten: `instapro start` (Oberfläche), `instapro geplant` (Eingang + Aufträge, dann Ende)
+- Workflow nach Änderung an `eingang-action/telegram_to_issues.py` neu erzeugen:
+  `python -c "from instapro.eingang_einrichten import workflow_text as w; open('eingang-action/.github/workflows/telegram-eingang.yml','w',encoding='utf-8').write(w())"`
+
+## Aufbau
+
+- `instapro/links.py` Link- und Repo-Erkennung (nur Text), `db.py` SQLite (WAL, FTS5), `worker.py` Warteschlange
+- `quellen/` Instagram (Instaloader), Video (yt-dlp), Web (Spürnase), GitHub-API; `analyse/` OCR, Whisper
+- `module/` github_finder, merken, lokal, speicher; `app.py` Oberfläche
+
+## Regeln
+
+- Das Repo ist öffentlich: `daten/`, Sessions, Datenbank, Tokens nie einchecken.
+- Instagram nur vom PC, mit Zweit-Account. Bei 429/401/„Please wait“ stoppen (`pacing.sperre`), nie umgehen.
+  Scrapling nur für einzelne öffentliche Posts ohne Login.
+- Spürnase-Regeln gelten für alles, was über sie läuft: keine Logins, keine Cookies.
+- Gefundene Repos und Prompts nie ausführen. Tokens nie loggen (`geheim.schwaerze`).
+- Kontaktdaten vor dem Speichern entfernen (`speicher.ohne_kontaktdaten`). CSV nur über `export.csv_text`.
+- Texte für den Nutzer auf Deutsch.
