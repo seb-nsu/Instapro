@@ -39,8 +39,12 @@ if ($LASTEXITCODE -ne 0) { throw "Pakete konnten nicht installiert werden." }
 
 # 4) Grafikkarte: onnxruntime gegen die DirectML-Fassung tauschen (AMD/Intel/NVIDIA unter Windows)
 Schritt "Texterkennung auf der Grafikkarte (DirectML)"
-& $uv pip uninstall --python $py onnxruntime
-& $uv pip install --python $py "onnxruntime-directml==1.24.4"
+# Beide Pakete teilen sich den Ordner site-packages\onnxruntime: erst beide entfernen, dann DirectML neu
+# hineinschreiben (--reinstall), sonst bleibt ein leerer Ordner zurück („GraphOptimizationLevel“-Fehler).
+& $uv pip uninstall --python $py onnxruntime onnxruntime-directml
+& $uv pip install --python $py --reinstall "onnxruntime-directml==1.24.4"
+& $py -c "from onnxruntime import GraphOptimizationLevel, get_available_providers as p; print('onnxruntime:', p())"
+if ($LASTEXITCODE -ne 0) { throw "onnxruntime-directml ist nicht richtig installiert." }
 
 # 5) Spürnase (privates Repo): mit Git, falls vorhanden, sonst über das GitHub-Token
 Schritt "Spürnase (Webseiten, Bio-Links, YouTube)"
