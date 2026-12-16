@@ -19,7 +19,11 @@ Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.
 
 ## Einrichtung (Reiter „Einstellungen“)
 
-1. **Instagram:** Den Namen des Zweit-Accounts eintragen und auf „Im Browser anmelden“ klicken. Es öffnet sich ein Fenster, in dem du dich normal anmeldest, auch mit Zwei-Faktor-Code. Instapro speichert nur die Session, nie das Passwort. **Nie den Hauptaccount verwenden.**
+1. **Instagram:** Den Namen des Zweit-Accounts eintragen.
+   - Am einfachsten: In Firefox mit dem Zweit-Account bei Instagram angemeldet sein und „Aus Firefox übernehmen“ klicken. Instapro liest nur die Instagram-Cookies und prüft, dass es der eingetragene Account ist; ein anderer Account wird abgelehnt.
+   - Sonst „Im Browserfenster anmelden“: Fragt Instagram dort nach einer Bestätigung auf einem anderen Gerät, danach im Fenster die Seite neu laden.
+
+   Instapro speichert nur die Session, nie das Passwort. **Nie den Hauptaccount verwenden.**
 2. **GitHub-Token:** Auf github.com unter Settings → Developer settings → Fine-grained tokens ein Token anlegen.
    - Repository access: `instatool-eingang` und `Projektlandkarte`, bei Bedarf auch `Spuernase`.
    - Rechte für `instatool-eingang`: Contents, Issues, Secrets, Workflows und Actions, jeweils Lesen und Schreiben.

@@ -405,21 +405,32 @@ with reiter[6]:
     st.subheader("1. Instagram (Zweit-Account)")
     st.write("Anmeldung im Browserfenster. Instapro speichert nur die Session, nie das Passwort. "
              "Bitte nie den Hauptaccount verwenden.")
-    c = st.columns([2, 1, 1, 1])
+    st.write("Am einfachsten: In Firefox mit dem Zweit-Account bei Instagram anmelden und hier „Aus Firefox "
+             "übernehmen“ klicken. Instapro prüft, dass es der eingetragene Account ist.")
+    c = st.columns([2, 1, 1, 1, 1])
     ig = c[0].text_input("Benutzername des Zweit-Accounts", cfg["instagram"]["account"])
-    if c[1].button("Im Browser anmelden"):
+    if c[1].button("Aus Firefox übernehmen", type="primary"):
+        from instapro.login import aus_firefox
+        with st.spinner("Lese Anmeldung aus Firefox …"):
+            try:
+                st.success(f"Angemeldet als @{aus_firefox(ig)}")
+                W.pause.clear()
+            except Exception as e:  # noqa: BLE001
+                st.error(str(e))
+    if c[2].button("Im Browserfenster anmelden"):
         from instapro.login import anmelden
-        with st.spinner("Browserfenster ist offen. Bitte dort anmelden (höchstens 5 Minuten) …"):
+        with st.spinner("Browserfenster ist offen. Bitte dort anmelden (höchstens 10 Minuten). Fragt Instagram "
+                        "nach einer Bestätigung, danach im Fenster die Seite neu laden …"):
             try:
                 st.success(f"Angemeldet als @{anmelden(ig)}")
                 W.pause.clear()
             except Exception as e:  # noqa: BLE001
                 st.error(str(e))
-    if c[2].button("Abmelden"):
+    if c[3].button("Abmelden"):
         from instapro.quellen import instagram as ig_q
         ig_q.abmelden(cfg["instagram"]["account"])
         st.rerun()
-    if pacing.gesperrt_bis() and c[3].button("Pause aufheben"):
+    if pacing.gesperrt_bis() and c[4].button("Pause aufheben"):
         pacing.entsperre()
         st.rerun()
 
