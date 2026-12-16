@@ -2,18 +2,39 @@
 from __future__ import annotations
 
 import argparse
+import os
 import subprocess
 import sys
 from pathlib import Path
 
+BASIS = Path(__file__).resolve().parent.parent
+
+
+def umgebung() -> None:
+    """Wie umgebung.bat: Browser, Modelle und Programme aus dem Instapro-Ordner nehmen.
+
+    So kann die Desktop-Verknüpfung direkt auf instapro.exe zeigen (keine .bat-Datei, die
+    Virenscanner wie Bitdefender gern anschlagen lassen).
+    """
+    werkzeuge = BASIS / "werkzeuge"
+    if werkzeuge.is_dir():
+        os.environ.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(werkzeuge / "browser"))
+        os.environ.setdefault("HF_HOME", str(werkzeuge / "modelle"))
+    skripte = Path(sys.executable).parent
+    if str(skripte) not in os.environ.get("PATH", "").split(os.pathsep):
+        os.environ["PATH"] = str(skripte) + os.pathsep + os.environ.get("PATH", "")
+    os.environ.setdefault("PYTHONUTF8", "1")
+
 
 def main(argv: list[str] | None = None) -> int:
+    umgebung()
     ap = argparse.ArgumentParser(prog="instapro", description="Instapro: GitHub-Finder, Lokal-Finder, Merken")
     sub = ap.add_subparsers(dest="befehl")
     sub.add_parser("start", help="Oberfläche im Browser öffnen (mit Hintergrund-Worker)")
     sub.add_parser("worker", help="nur den Worker laufen lassen (ohne Oberfläche)")
     g = sub.add_parser("geplant", help="Eingang holen und Aufträge abarbeiten, dann beenden")
     g.add_argument("--minuten", type=float, default=120)
+    g.add_argument("--log", action="store_true", help="Ausgabe nach daten/geplant.log schreiben")
     l = sub.add_parser("link", help="Links oder @namen einreihen")
     l.add_argument("eingaben", nargs="+")
     a = sub.add_parser("login", help="Instagram-Anmeldung im Browserfenster")
@@ -40,6 +61,10 @@ def main(argv: list[str] | None = None) -> int:
             w.stop()
         return 0
     if args.befehl == "geplant":
+        if args.log:
+            from . import einstellungen
+            datei = open(einstellungen.pfad("geplant.log"), "a", encoding="utf-8")  # noqa: SIM115
+            sys.stdout = sys.stderr = datei
         n = worker.einmal(max_minuten=args.minuten)
         print(f"{n} Aufträge bearbeitet")
         return 0

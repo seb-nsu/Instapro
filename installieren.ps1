@@ -83,20 +83,24 @@ Schritt "Modelle laden (Texterkennung, Whisper small)"
 Schritt "Desktop-Verknüpfung und automatischer Lauf"
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Instapro.lnk"))
-$lnk.TargetPath = Join-Path $Ordner "start.bat"
+$exe = Join-Path $Ordner ".venv\Scripts\instapro.exe"
+# Direkt auf das Programm, nicht auf eine .bat (Virenscanner melden Verknüpfungen auf .bat-Dateien)
+$lnk.TargetPath = $exe
+$lnk.Arguments = "start"
 $lnk.WorkingDirectory = $Ordner
 $lnk.IconLocation = "$env:SystemRoot\System32\shell32.dll,22"
 $lnk.Save()
 
 # Bei der Anmeldung: Autostart-Ordner (braucht kein Adminrecht), minimiert
 $auto = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Startup")) "Instapro Eingang.lnk"))
-$auto.TargetPath = Join-Path $Ordner "geplant.bat"
+$auto.TargetPath = $exe
+$auto.Arguments = "geplant --minuten 120 --log"
 $auto.WorkingDirectory = $Ordner
 $auto.WindowStyle = 7
 $auto.Save()
 
 # Täglich um 12:00 (holt nach, wenn der PC aus war)
-$aktion = New-ScheduledTaskAction -Execute "cmd.exe" -Argument "/c `"$Ordner\geplant.bat`""
+$aktion = New-ScheduledTaskAction -Execute $exe -Argument "geplant --minuten 120 --log" -WorkingDirectory $Ordner
 $ausloeser = New-ScheduledTaskTrigger -Daily -At 12:00
 $einst = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
     -ExecutionTimeLimit (New-TimeSpan -Hours 3)
