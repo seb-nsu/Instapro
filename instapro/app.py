@@ -11,7 +11,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from instapro import db, einstellungen, export, geheim, links, pacing, worker  # noqa: E402
-from instapro.module import lokal, merken  # noqa: E402
+from instapro.module import auswerten, lokal, merken  # noqa: E402
 from instapro.module.speicher import FUNDORT_NAMEN  # noqa: E402
 
 st.set_page_config(page_title="Instapro", page_icon="🔎", layout="wide")
@@ -247,31 +247,110 @@ with reiter[2]:
 # ---------------------------------------------------------------- Gemerkt ----
 
 with reiter[3]:
-    f = st.columns([3, 1, 1])
-    q = f[0].text_input("Volltextsuche (Beschreibung, Text im Video, Gesprochenes, Webseiten, Notizen)")
-    st_filter = f[1].selectbox("Status", ["alle"] + INHALT_STATUS)
-    pf = f[2].selectbox("Plattform", ["alle", "instagram", "tiktok", "youtube", "github", "web"])
-    treffer = merken.suche(q, status=None if st_filter == "alle" else st_filter,
-                           plattform=None if pf == "alle" else pf)
-    st.caption(f"{len(treffer)} Treffer")
-    for i in treffer:
-        titel = i["titel"] or (i["caption"] or "")[:80] or i["url"]
-        with st.expander(f"{'⭐ ' if i['status'] == 'wichtig' else ''}{titel}  ·  {i['plattform']} · "
-                         f"{i['autor'] or ''} · {zeit(i['erstellt'])}"):
-            st.markdown(f"[{i['url']}]({i['url']})")
-            if i.get("treffer"):
-                st.caption(i["treffer"])
-            c = st.columns([1, 3, 1])
-            neu_status = c[0].selectbox("Status", INHALT_STATUS, key=f"st{i['id']}",
-                                        index=INHALT_STATUS.index(i["status"]) if i["status"] in INHALT_STATUS else 0)
-            notiz = c[1].text_area("Notiz", i["notiz"] or "", key=f"no{i['id']}", height=68)
-            if c[2].button("Speichern", key=f"sp{i['id']}"):
-                merken.setze(i["id"], status=neu_status, notiz=notiz)
-                st.rerun()
-            if c[2].button("Löschen", key=f"lo{i['id']}"):
-                db.ausfuehren("DELETE FROM inhalte WHERE id = ?", (i["id"],))
-                st.rerun()
-            st.code(merken.volltext(i)[:20000], language=None, wrap_lines=True)
+    def _nuetzliches(i: dict) -> None:
+        """Was in einem Inhalt nützlich ist: Claude-Auswertung, sonst die Regel-Funde."""
+        ki = auswerten.gespeichert(i["id"])
+        if ki:
+            alt = ki["_stand"] < i["aktualisiert"]
+            st.markdown(f"**Nützlich ({ki['wert']}):** {ki['zusammenfassung']}" + (" *(Inhalt seitdem ergänzt)*" if alt else ""))
+            for e in ki.get("nuetzlich", []):
+                st.markdown(f"- **{e['name']}** · {auswerten.ARTEN.get(e['art'], e['art'])}"
+                            f"{'' if e['frei'] else ' · nicht frei'}  \n"
+                            f"  Was: {e['zweck']}  \n  Wozu: {e['nutzen']}  \n"
+                            f"  Einbinden: {e['einbinden']}  \n  Wo: {e['wo']}")
+            if ki.get("koeder"):
+                st.caption(f"Köder: {ki['koeder']}")
+            if ki.get("merken"):
+                st.info(ki["merken"])
+        else:
+            r = auswerten.regeln(i)
+            teile = []
+            if r["arten"]:
+                teile.append("erwähnt " + ", ".join(auswerten.ARTEN[a] for a in r["arten"]))
+            if r["repos"]:
+                teile.append("Repos: " + ", ".join(r["repos"]))
+            if r["dateien"]:
+                teile.append("Dateien: " + ", ".join(r["dateien"]))
+            if r["links"]:
+                teile.append("Links: " + ", ".join(r["links"]))
+            if r["koeder"]:
+                teile.append(f"Köder: Kommentar „{r['koeder']['wort']}“"
+                             + (" (Link laut Autor in der Bio)" if r["koeder"]["link_in_bio"] else ""))
+            st.markdown("**Schnell gefunden:** " + ("; ".join(teile) if teile else "nichts"))
+        if st.button("Mit Claude auswerten" if not ki else "Neu auswerten", key=f"aw{i['id']}"):
+            with st.spinner("Claude liest den Beitrag …"):
+                try:
+                    auswerten.auswerten(i)
+                    st.rerun()
+                except auswerten.AuswertungsFehler as e:
+                    st.error(str(e))
+
+    ansicht = st.radio("Ansicht", ["Beiträge", "Nützliches gesammelt"], horizontal=True, label_visibility="collapsed")
+    n_offen = len(auswerten.offen())
+    c = st.columns([3, 2])
+    if n_offen:
+        c[0].caption(f"{n_offen} Inhalte noch nicht (oder nicht aktuell) mit Claude ausgewertet")
+        if c[1].button(f"Alle {n_offen} mit Claude auswerten", disabled=not auswerten.ki_bereit(),
+                       help=None if auswerten.ki_bereit() else "Anthropic-Schlüssel unter Einstellungen eintragen"):
+            balken = st.progress(0.0)
+            n, fehler = auswerten.offene_auswerten(
+                fortschritt=lambda k, g, i: balken.progress(k / max(g, 1), text=f"{k + 1}/{g} {i['url']}"))
+            balken.empty()
+            st.success(f"{n} ausgewertet")
+            for fe in fehler:
+                st.error(fe)
+
+    if ansicht == "Nützliches gesammelt":
+        samm = auswerten.sammlung()
+        arten = st.multiselect("Arten", list(auswerten.ARTEN), default=list(auswerten.ARTEN),
+                               format_func=auswerten.ARTEN.get)
+        such = st.text_input("Filtern", key="samm_q").lower()
+        samm = [e for e in samm if e["art"] in arten
+                and (not such or such in json.dumps(e, ensure_ascii=False).lower())]
+        st.caption(f"{len(samm)} Einträge aus allen gemerkten Inhalten. Ohne Claude-Auswertung stehen nur "
+                   "Repos, Links und Dateinamen hier.")
+        st.download_button("Als Markdown speichern", auswerten.als_markdown(samm), "nuetzliches.md",
+                           mime="text/markdown")
+        for art, titel in auswerten.ARTEN.items():
+            gruppe = [e for e in samm if e["art"] == art]
+            if not gruppe:
+                continue
+            st.subheader(titel)
+            for e in gruppe:
+                with st.expander(f"{e['name']}  ·  {len(e['quellen'])} Quelle(n)"
+                                 f"{'' if e.get('frei', True) else ' · nicht frei'}"):
+                    for f, t in (("zweck", "Was"), ("nutzen", "Wozu"), ("einbinden", "Einbinden"), ("wo", "Wo")):
+                        if e.get(f):
+                            st.markdown(f"**{t}:** {e[f]}")
+                    st.markdown("Quellen: " + ", ".join(f"[{q['autor'] or 'Beitrag'}]({q['url']})"
+                                                        for q in e["quellen"]))
+    else:
+        f = st.columns([3, 1, 1])
+        q = f[0].text_input("Volltextsuche (Beschreibung, Text im Video, Gesprochenes, Webseiten, Notizen)")
+        st_filter = f[1].selectbox("Status", ["alle"] + INHALT_STATUS)
+        pf = f[2].selectbox("Plattform", ["alle", "instagram", "tiktok", "youtube", "github", "web"])
+        treffer = merken.suche(q, status=None if st_filter == "alle" else st_filter,
+                               plattform=None if pf == "alle" else pf)
+        st.caption(f"{len(treffer)} Treffer")
+        for i in treffer:
+            titel = i["titel"] or (i["caption"] or "")[:80] or i["url"]
+            with st.expander(f"{'⭐ ' if i['status'] == 'wichtig' else ''}{titel}  ·  {i['plattform']} · "
+                             f"{i['autor'] or ''} · {zeit(i['erstellt'])}"):
+                st.markdown(f"[{i['url']}]({i['url']})")
+                if i.get("treffer"):
+                    st.caption(i["treffer"])
+                _nuetzliches(i)
+                c = st.columns([1, 3, 1])
+                neu_status = c[0].selectbox("Status", INHALT_STATUS, key=f"st{i['id']}",
+                                            index=INHALT_STATUS.index(i["status"]) if i["status"] in INHALT_STATUS else 0)
+                notiz = c[1].text_area("Notiz", i["notiz"] or "", key=f"no{i['id']}", height=68)
+                if c[2].button("Speichern", key=f"sp{i['id']}"):
+                    merken.setze(i["id"], status=neu_status, notiz=notiz)
+                    st.rerun()
+                if c[2].button("Löschen", key=f"lo{i['id']}"):
+                    db.ausfuehren("DELETE FROM inhalte WHERE id = ?", (i["id"],))
+                    st.rerun()
+                st.code(merken.volltext(i)[:20000], language=None, wrap_lines=True)
 
 # ----------------------------------------------------------- Lokal-Finder ----
 
@@ -580,6 +659,23 @@ with reiter[6]:
                                          index=["base", "small", "medium"].index(g["whisper_modell"]))
     g["frame_abstand_s"] = c[0].slider("Bild aus dem Video alle … Sekunden", 0.5, 5.0, float(g["frame_abstand_s"]))
     g["max_video_mb"] = c[1].number_input("Höchstens MB pro Video", 10, 2000, int(g["max_video_mb"]))
+
+    st.subheader("Auswertung gemerkter Inhalte (Claude)")
+    st.write("Claude liest gemerkte Beiträge und sammelt Skills, Prompts, Dokumente, Tools, Repos und Links mit "
+             "Zweck, Nutzen und Einbindung. Dafür braucht es einen Schlüssel von console.anthropic.com "
+             "(bezahlt, je Beitrag grob 1 bis 5 Cent). Gesendet werden nur Beschreibung, Bild- und Tontext und "
+             "die Kommentare des Autors selbst.")
+    aw = neu_cfg["auswertung"]
+    c = st.columns([2, 1, 1, 1])
+    ak = c[0].text_input("Anthropic-Schlüssel", type="password",
+                         placeholder="gespeichert" if geheim.hole(auswerten.SCHLUESSEL) else "sk-ant-…")
+    if c[0].button("Schlüssel speichern", key="ak_sp") and ak.strip():
+        geheim.setze(auswerten.SCHLUESSEL, ak.strip())
+        st.success("Gespeichert")
+    aw["modell"] = c[1].selectbox("Modell", auswerten.MODELLE,
+                                  index=auswerten.MODELLE.index(aw["modell"]) if aw["modell"] in auswerten.MODELLE else 0)
+    aw["max_pro_lauf"] = c[2].number_input("Höchstens je Lauf", 1, 500, int(aw["max_pro_lauf"]))
+    aw["automatisch"] = c[3].toggle("Neue Inhalte automatisch auswerten", aw["automatisch"])
 
     st.subheader("Pausen und Lokal-Finder")
     c = st.columns(4)

@@ -219,6 +219,12 @@ def zeitplan() -> None:
             db.meta_setze("eingang_zuletzt", db.jetzt())
     if _faellig("beobachtet_zuletzt", 24 * 60):
         beobachtete_einreihen()
+    if cfg["auswertung"]["automatisch"] and _faellig("auswertung_zuletzt", 60):
+        from .module import auswerten
+        db.meta_setze("auswertung_zuletzt", db.jetzt())
+        if auswerten.ki_bereit() and auswerten.offen(1):
+            n, fehler = auswerten.offene_auswerten()
+            db.log(f"Gemerkt: {n} Inhalte mit Claude ausgewertet" + (f", {len(fehler)} Fehler" if fehler else ""))
     if _faellig("aufraeumen_zuletzt", 24 * 60):
         lokal.aufraeumen(int(cfg["datenschutz"]["loeschen_nach_tagen"]))
         from . import sicherung

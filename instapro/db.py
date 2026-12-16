@@ -137,6 +137,13 @@ CREATE TABLE IF NOT EXISTS lokal_accounts (
     voller_name TEXT, privat INTEGER, stadt TEXT
 );
 
+CREATE TABLE IF NOT EXISTS auswertungen (
+    inhalt_id INTEGER PRIMARY KEY REFERENCES inhalte(id) ON DELETE CASCADE,
+    ergebnis TEXT NOT NULL,            -- JSON von Claude (module/auswerten.py)
+    modell TEXT, stand TEXT NOT NULL,  -- stand = inhalte.aktualisiert zum Zeitpunkt der Auswertung
+    erstellt TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS protokoll (
     id INTEGER PRIMARY KEY, zeit TEXT NOT NULL, stufe TEXT NOT NULL, text TEXT NOT NULL
 );
