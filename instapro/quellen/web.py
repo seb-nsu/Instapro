@@ -142,21 +142,38 @@ def profilnamen(treffer: list[dict]) -> list[str]:
     return namen
 
 
-def instagram_profile_suchen(begriff: str, limit: int = 30) -> list[str]:
-    """Sucht im Web (Spürnase, ohne Login) nach Instagram-Profilen zu einem Begriff."""
+def instagram_profile_suchen(begriff: str, limit: int = 30, *, bericht: list | None = None,
+                             ohne_cache: bool = False) -> list[str]:
+    """Sucht im Web (Spürnase, ohne Login) nach Instagram-Profilen zu einem Begriff.
+
+    Zwei Anfragen: mit site:instagram.com und als „<begriff> instagram“ (Treffer danach gefiltert),
+    weil manche Suchdienste den site:-Operator ignorieren oder leer antworten."""
     schluessel = f"websuche_ig:{begriff.lower()}"
-    if (treffer := db.cache_hole(schluessel, 7 * db.TAG)) is not None:
+    if not ohne_cache and (treffer := db.cache_hole(schluessel, 7 * db.TAG)) is not None:
         return treffer
     if not spuernase_da():
         db.log("Websuche nicht möglich: Spürnase ist nicht installiert (installieren.ps1 erneut ausführen).",
                "warnung")
         return []
     from spuernase.search import search
-    env = search(begriff, sources="web", site="instagram.com", limit=limit, lang="de")
-    if not env.get("ok"):
-        fehler = (env.get("error") or {}).get("message") or "unbekannt"
-        db.log(f"Websuche „{begriff}“ fehlgeschlagen: {fehler}", "warnung")
-        return []
-    namen = profilnamen(env.get("items") or [])
+    namen: list[str] = []
+    fehler = []
+    for frage, site in ((begriff, "instagram.com"), (f"{begriff} instagram", None)):
+        env = search(frage, sources="web", site=site, limit=limit, lang="de")
+        quellen = ", ".join(f"{a.get('source')}={a.get('result')}" for a in env.get("attempts") or [])
+        items = env.get("items") or []
+        if site is None:
+            items = [t for t in items if "instagram.com" in (t.get("url") or "")]
+        gefunden = profilnamen(items)
+        if bericht is not None:
+            text = f"„{frage}“{' (site)' if site else ''}: {len(gefunden)} Profile"
+            if not env.get("ok"):
+                text += f", Fehler {((env.get('error') or {}).get('message') or '?')}"
+            bericht.append(text + (f" [{quellen}]" if quellen else ""))
+        if not env.get("ok"):
+            fehler.append(f"{frage}: {((env.get('error') or {}).get('message') or 'unbekannt')} [{quellen}]")
+        namen += [n for n in gefunden if n not in namen]
+    if not namen and fehler:
+        db.log("Websuche ohne Instagram-Profile: " + "; ".join(fehler), "warnung")
     db.cache_setze(schluessel, namen)
     return namen

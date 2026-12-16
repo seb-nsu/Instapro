@@ -436,42 +436,88 @@ def iphone_zu_dict(m: dict) -> dict[str, Any]:
     }
 
 
-def konten_suchen(begriff: str) -> list[dict]:
-    """Instagram-Kontosuche (Mobil-Schnittstelle), eine Anfrage. Liefert Namen mit Grunddaten."""
-    pacing.warte()
-    with fehlerbehandlung():
-        daten = _mobil("users/search/", params={"q": begriff, "count": 50})
-    return [{"username": (u.get("username") or "").lower(), "owner_id": str(u.get("pk") or u.get("id") or ""),
-             "voller_name": u.get("full_name") or "", "privat": bool(u.get("is_private"))}
-            for u in daten.get("users") or [] if u.get("username")]
+KONTOSUCHE_WEGE = ("account_serp", "topsearch_flat", "users_search")
+
+
+def _kontosuche_anfrage(weg: str, begriff: str) -> dict:
+    if weg == "account_serp":
+        return _mobil("fbsearch/account_serp/", params={"search_surface": "account_serp", "timezone_offset": 3600,
+                                                        "query": begriff})
+    if weg == "topsearch_flat":
+        return _mobil("fbsearch/topsearch_flat/", params={"search_surface": "top_search_page", "context": "blended",
+                                                          "timezone_offset": 3600, "count": 30, "query": begriff})
+    return _mobil("users/search/", params={"search_surface": "user_search_page", "timezone_offset": 3600,
+                                           "count": 30, "q": begriff})
+
+
+def _konten_aus(daten: dict) -> list[dict]:
+    roh = list(daten.get("users") or [])
+    for e in daten.get("list") or []:                     # topsearch_flat: gemischte Liste
+        if isinstance(e, dict) and isinstance(e.get("user"), dict):
+            roh.append(e["user"])
+    out, gesehen = [], set()
+    for u in roh:
+        u = u.get("user") if isinstance(u.get("user"), dict) else u
+        name = (u.get("username") or "").lower()
+        if name and name not in gesehen:
+            gesehen.add(name)
+            out.append({"username": name, "owner_id": str(u.get("pk") or u.get("id") or ""),
+                        "voller_name": u.get("full_name") or "", "privat": bool(u.get("is_private"))})
+    return out
+
+
+def konten_suchen(begriff: str, *, protokoll: list | None = None) -> list[dict]:
+    """Instagram-Kontosuche (Mobil-Schnittstelle). Probiert die Wege, der zuletzt erfolgreiche zuerst."""
+    zuletzt = db.meta_hole("ig_kontosuche_weg", "")
+    fehler = []
+    for weg in sorted(KONTOSUCHE_WEGE, key=lambda w: w != zuletzt):
+        pacing.warte()
+        try:
+            with fehlerbehandlung():
+                daten = _kontosuche_anfrage(weg, begriff)
+        except (pacing.Gesperrt, NichtAngemeldet):
+            raise
+        except Exception as e:  # noqa: BLE001 - ein Weg kaputt: nächsten probieren, aber protokollieren
+            fehler.append(f"{weg}: {type(e).__name__} {str(e)[:120]}")
+            continue
+        konten = _konten_aus(daten)
+        if protokoll is not None:
+            protokoll.append(f"{weg}: {len(konten)} Accounts (Schlüssel: {', '.join(sorted(daten)[:8])})")
+        if konten:
+            if weg != zuletzt:
+                db.meta_setze("ig_kontosuche_weg", weg)
+            return konten
+        fehler.append(f"{weg}: leer")
+    if protokoll is not None:
+        protokoll.extend(f for f in fehler if not f.endswith(": leer"))
+    db.log(f"Kontosuche „{begriff}“ ohne Ergebnis: " + "; ".join(fehler), "warnung")
+    return []
 
 
 def diagnose(ort: str) -> list[str]:
-    """Wenige Testanfragen für den Lokal-Finder: Kontosuche und eine Profilprüfung (2 Anfragen bei
-    Instagram) und eine Websuche über die Spürnase (ohne Instagram)."""
+    """Testanfragen für den Lokal-Finder: Kontosuche (bis zu 3 Wege) und eine Profilprüfung bei Instagram,
+    dazu die Websuche über die Spürnase (ohne Instagram)."""
     from . import web
     zeilen = []
     try:
-        try:
-            konten = konten_suchen(ort)
-            zeilen.append(f"Kontosuche {ort}: {len(konten)} Accounts")
-        except pacing.Gesperrt:
-            raise
-        except Exception as e:  # noqa: BLE001
-            konten = []
-            zeilen.append(f"Kontosuche {ort}: Fehler {type(e).__name__}: {str(e)[:200]}")
+        wege: list[str] = []
+        konten = konten_suchen(ort, protokoll=wege)
+        zeilen += [f"Kontosuche {w}" for w in wege]
+        zeilen.append(f"Kontosuche {ort}: {len(konten)} Accounts")
         if konten:
             try:
                 profil(konten[0]["username"])
                 zeilen.append("Profilprüfung: klappt (Follower, Bio, Kategorie gelesen)")
-            except pacing.Gesperrt:
+            except (pacing.Gesperrt, NichtAngemeldet):
                 raise
             except Exception as e:  # noqa: BLE001
                 zeilen.append(f"Profilprüfung: Fehler {type(e).__name__}: {str(e)[:200]}")
     except pacing.Gesperrt:
         zeilen.append("Instagram drosselt: Test abgebrochen.")
         return zeilen
-    namen = web.instagram_profile_suchen(ort)
+    bericht: list[str] = []
+    namen = web.instagram_profile_suchen(ort, bericht=bericht, ohne_cache=True)
+    zeilen += [f"Websuche {b}" for b in bericht]
     zeilen.append(f"Websuche {ort}: {len(namen)} Instagram-Profile"
                   + ("" if web.spuernase_da() else " (Spürnase fehlt)"))
     return zeilen
