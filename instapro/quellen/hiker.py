@@ -42,6 +42,9 @@ def anfragen_gesamt() -> int:
 
 def _get(pfad: str, params: dict | None = None) -> Any:
     import requests
+
+    from .. import pacing
+    pacing.pruefe_anhalten()
     if _budget["rest"] <= 0:
         raise HikerFehler("Obergrenze an HikerAPI-Anfragen für diesen Lauf erreicht (Einstellungen → Lokal-Finder).")
     schluessel = geheim.hole(SCHLUESSEL)

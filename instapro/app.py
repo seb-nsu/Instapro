@@ -63,12 +63,14 @@ with st.sidebar:
     if W.aktuell:
         st.caption(f"Arbeitet an: {W.aktuell['eingabe'][:60]}")
     if W.pause.is_set():
-        st.error("Worker angehalten")
+        st.error("Angehalten. Laufende Suchen machen beim Fortsetzen an derselben Stelle weiter.")
         if st.button("▶ Fortsetzen"):
             W.pause.clear()
+            worker.anhalten(False)
             st.rerun()
     elif st.button("⏸ Anhalten"):
         W.pause.set()
+        worker.anhalten(True)          # greift sofort, auch mitten in einer laufenden Suche
         st.rerun()
     if st.button("🔄 Aktualisieren"):
         st.rerun()
@@ -313,10 +315,15 @@ with reiter[4]:
         if st.form_submit_button("Suche starten", type="primary"):
             par.update(ort=ort, radius_km=radius, auswahl=auswahl or ["accounts"])
             try:
+                from instapro import geo as _geo
+                _o = _geo.ort_finden(ort)
                 lid = worker.lokal_starten(par)
                 db.meta_setze("lokal_letzter_ort", ort)
                 db.meta_setze("lokal_lauf_anzeige", str(lid))
-                st.success(f"Suche {lid} eingereiht. Ergebnisse erscheinen unten nach und nach.")
+                st.success(f"Suche {lid} für **{_o['name']}**"
+                           f"{' (' + _o['region'] + ')' if _o and _o.get('region') else ''} eingereiht. "
+                           "Ergebnisse erscheinen unten nach und nach. Falscher Ort? Genauer eingeben, z. B. "
+                           "„Heilbronn, Baden-Württemberg“.")
             except Exception as e:  # noqa: BLE001
                 st.error(str(e))
 
@@ -329,6 +336,9 @@ with reiter[4]:
         lid = st.selectbox("Letzte Suchen", ids, index=ids.index(vorwahl) if vorwahl in ids else 0,
                            format_func=namen.get)
         lauf = next(l for l in laeufe if l["id"] == lid)
+        if not lauf["fertig"] and st.button("⏹ Diese Suche abbrechen", help="Gefundenes bleibt gespeichert."):
+            worker.lokal_abbrechen(lid)
+            st.rerun()
         par = json.loads(lauf["parameter"])
         alle_zeigen = st.toggle("Auch Ausgefilterte zeigen", value=False)
         nur_ortsbezug = st.toggle("Nur Accounts mit Ort aus dem Umkreis in Name oder Bio", value=True)

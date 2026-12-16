@@ -202,7 +202,7 @@ def diagnose(ort: str) -> list[str]:
     def schritt(titel, f):
         try:
             return f()
-        except (pacing.Gesperrt, instagram.NichtAngemeldet, Abbruch):
+        except (pacing.Gesperrt, pacing.Angehalten, instagram.NichtAngemeldet, Abbruch):
             raise
         except Exception as e:  # noqa: BLE001
             zeilen.append(f"{titel}: Fehler {type(e).__name__}: {str(e)[:200]}")
