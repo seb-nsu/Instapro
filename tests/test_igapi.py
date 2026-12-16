@@ -59,3 +59,18 @@ def test_anmeldung_nur_ueber_sitzung(monkeypatch):
     instagram.speichere_session("zweit", {"sessionid": "123456789%3Aabc", "csrftoken": "x"})
     assert igapi.aktiv() is True
     db.schliessen()
+
+
+FEEDBACK = ('Query to https://www.instagram.com/graphql/query responded with "400 Bad Request": '
+            '{"message":"feedback_required","spam":true,"feedback_title":"Try Again Later"}')
+
+
+@pytest.mark.parametrize("art", ["AbortDownloadException", "ConnectionException"])
+def test_instaloader_feedback_sperrt(art):
+    """„feedback_required“ (400) ist eine Drosselung: sofort sperren, nicht wiederholen."""
+    from instaloader import exceptions as ex
+    with pytest.raises(pacing.Gesperrt):
+        with instagram.fehlerbehandlung():
+            raise getattr(ex, art)(FEEDBACK)
+    assert pacing.gesperrt_bis() is not None
+    pacing.entsperre()
