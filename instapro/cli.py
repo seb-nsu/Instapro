@@ -18,6 +18,7 @@ def main(argv: list[str] | None = None) -> int:
     l.add_argument("eingaben", nargs="+")
     a = sub.add_parser("login", help="Instagram-Anmeldung im Browserfenster")
     a.add_argument("name")
+    a.add_argument("--firefox", action="store_true", help="Anmeldung aus Firefox übernehmen")
     sub.add_parser("status", help="Warteschlange und Sperren anzeigen")
     sub.add_parser("sichern", help="Datenbank jetzt sichern")
     args = ap.parse_args(argv)
@@ -47,8 +48,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{n} neue Aufträge")
         return 0
     if args.befehl == "login":
-        from .login import anmelden
-        print("Angemeldet als", anmelden(args.name))
+        from .login import anmelden, aus_firefox
+        print("Angemeldet als", aus_firefox(args.name) if args.firefox else anmelden(args.name))
         return 0
     if args.befehl == "status":
         import json
