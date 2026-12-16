@@ -12,7 +12,7 @@ DATEN = BASIS / "daten"
 STANDARD: dict = {
     "instagram": {"account": ""},
     "pausen": {"min": 3.0, "max": 8.0, "nach_drosselung_min": 30},
-    "eingang": {"repo": "", "abruf_minuten": 60},
+    "eingang": {"repo": "", "abruf_minuten": 60, "chat_id": ""},
     "github_finder": {
         "modus": "standard",            # schnell | standard | vollstaendig
         "max_posts_pro_lauf": 50,

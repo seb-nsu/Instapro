@@ -146,17 +146,44 @@ def _eingang_abschliessen(a: dict, notiz: str) -> None:
 # ------------------------------------------------------- Eingang/Zeitplan ----
 
 def eingang_abholen() -> int:
-    """Holt geteilte Links aus dem Eingangs-Repo (Issues der Telegram-Action)."""
+    """Holt geteilte Links: aus dem Eingangs-Repo (Issues der Telegram-Action) und, wenn die Action
+    nicht läuft, direkt vom Telegram-Bot (Ausweichweg)."""
+    from . import telegram_direkt as tgd
     repo = einstellungen.lade()["eingang"]["repo"]
-    if not repo:
-        return 0
     n = 0
-    for issue in github.eingang_issues(repo):
-        text = f"{issue['titel']}\n{issue['text']}"
-        if not links.eingaben_aus_text(text):
-            github.eingang_schliessen(repo, issue["nr"], "Kein Link gefunden.")
-            continue
-        n += links_einreihen(text, "telegram", issue["nr"])
+    if repo:
+        schon = tgd.gesehen()
+        for issue in github.eingang_issues(repo):
+            text = f"{issue['titel']}\n{issue['text']}"
+            ids = tgd.ids_aus(issue["text"])
+            if ids and all(i in schon for i in ids):
+                github.eingang_schliessen(repo, issue["nr"], "Schon direkt vom PC übernommen.")
+                continue
+            if not links.eingaben_aus_text(text):
+                github.eingang_schliessen(repo, issue["nr"], "Kein Link gefunden.")
+                continue
+            n += links_einreihen(text, "telegram", issue["nr"])
+            tgd.merke_gesehen(ids)
+    ausweichen = not repo
+    if repo:
+        try:
+            vorher = (tgd.letzter_zustand() or {}).get("meldung", "")
+            z = tgd.action_pruefen(repo)
+            if z["meldung"] and z["meldung"] != vorher:
+                db.log(z["meldung"], "warnung")
+            ausweichen = not z["ok"]
+        except Exception as e:  # noqa: BLE001
+            db.log(f"Zustand der Telegram-Action nicht prüfbar: {e}", "warnung")
+            ausweichen = True
+    if ausweichen and tgd.aktiv():
+        try:
+            d = tgd.abholen(lambda t: links_einreihen(t, "telegram"))
+            n += d
+            db.meta_setze("telegram_direkt_zuletzt", db.jetzt())
+            if d:
+                db.log(f"{d} Links direkt vom Telegram-Bot geholt (Ausweichweg)")
+        except Exception as e:  # noqa: BLE001
+            db.log(f"Direktabruf vom Telegram-Bot fehlgeschlagen: {e}", "warnung")
     db.meta_setze("eingang_zuletzt", db.jetzt())
     if n:
         db.log(f"{n} neue Links aus dem Eingang")
@@ -183,7 +210,8 @@ def _faellig(schluessel: str, minuten: float) -> bool:
 
 def zeitplan() -> None:
     cfg = einstellungen.lade()
-    if cfg["eingang"]["repo"] and _faellig("eingang_zuletzt", float(cfg["eingang"]["abruf_minuten"])):
+    from . import telegram_direkt
+    if (cfg["eingang"]["repo"] or telegram_direkt.aktiv()) and _faellig("eingang_zuletzt", float(cfg["eingang"]["abruf_minuten"])):
         try:
             eingang_abholen()
         except Exception as e:  # noqa: BLE001

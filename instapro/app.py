@@ -88,7 +88,16 @@ with reiter[0]:
     c[4].metric("Aufträge offen", s.get("wartend", 0) + s.get("laeuft", 0))
     st.caption(f"Eingang zuletzt abgerufen: {zeit(db.meta_hole('eingang_zuletzt'))} · "
                f"Beobachtete Accounts zuletzt: {zeit(db.meta_hole('beobachtet_zuletzt'))}")
-    if cfg["eingang"]["repo"] and st.button("Eingang jetzt abrufen"):
+    from instapro import telegram_direkt as _tgd
+    _az = _tgd.letzter_zustand()
+    if _az and not _az.get("ok"):
+        st.warning(_az["meldung"] + (" Bis dahin holt der PC die Links direkt vom Bot."
+                                     if _tgd.aktiv() else
+                                     " Damit nichts verloren geht, unter Einstellungen › Telegram den "
+                                     "Ausweichweg einrichten (Telegram hebt Nachrichten nur 24 Stunden auf)."))
+        if _az.get("abrechnung"):
+            st.link_button("GitHub-Abrechnung öffnen", _tgd.BILLING_URL)
+    if (cfg["eingang"]["repo"] or _tgd.aktiv()) and st.button("Eingang jetzt abrufen"):
         try:
             st.success(f"{worker.eingang_abholen()} neue Links")
         except Exception as e:  # noqa: BLE001
@@ -509,11 +518,14 @@ with reiter[6]:
     st.subheader("3. Telegram-Eingang (Handy → PC)")
     st.write("Einmalig: In Telegram bei @BotFather `/newbot` anlegen, Token kopieren. Auf GitHub ein **privates** "
              "Repo `instatool-eingang` anlegen. Dann dem neuen Bot eine beliebige Nachricht schicken und hier "
-             "einrichten. Das Bot-Token wird nur verschlüsselt als Secret im Eingangs-Repo gespeichert, "
-             "nicht auf dem PC. Der Bot antwortet nie.")
+             "einrichten. Das Bot-Token wird verschlüsselt als Secret im Eingangs-Repo gespeichert und "
+             "zusätzlich in der Windows-Anmeldeinformationsverwaltung: Läuft die Action nicht (z. B. wegen "
+             "GitHub-Abrechnung), holt der PC die Links direkt vom Bot. Der Bot antwortet nie.")
     neu_cfg["eingang"]["repo"] = st.text_input("Eingangs-Repo", cfg["eingang"]["repo"] or "seb-nsu/instatool-eingang")
     c = st.columns([3, 1])
-    bot = c[0].text_input("Bot-Token (nur für die Einrichtung)", type="password")
+    from instapro import telegram_direkt
+    bot = c[0].text_input("Bot-Token", type="password",
+                          placeholder="auf dem PC gespeichert" if geheim.hole(telegram_direkt.BOT) else "123456:ABC…")
     if c[1].button("Chat-ID suchen") and bot:
         from instapro import eingang_einrichten
         try:
@@ -530,6 +542,24 @@ with reiter[6]:
         try:
             for schritt in eingang_einrichten.einrichten(neu_cfg["eingang"]["repo"], bot, str(chat["id"])):
                 st.write("✓ " + schritt)
+            geheim.setze(telegram_direkt.BOT, bot.strip())          # für den Ausweichweg
+            neu_cfg["eingang"]["chat_id"] = str(chat["id"])
+            speichern(neu_cfg)
+            st.write("✓ Ausweichweg auf dem PC gespeichert")
+        except Exception as e:  # noqa: BLE001
+            st.error(str(e))
+    if chat and bot and st.button("Nur Ausweichweg auf dem PC speichern"):
+        geheim.setze(telegram_direkt.BOT, bot.strip())
+        neu_cfg["eingang"]["chat_id"] = str(chat["id"])
+        speichern(neu_cfg)
+        st.success("Gespeichert. Läuft die Action nicht, holt der PC die Links direkt vom Bot.")
+    if telegram_direkt.aktiv():
+        st.caption(f"Ausweichweg bereit (Chat {cfg['eingang']['chat_id']}). Zuletzt direkt abgerufen: "
+                   f"{zeit(db.meta_hole('telegram_direkt_zuletzt'))}")
+    if neu_cfg["eingang"]["repo"] and geheim.hole("github_token") and st.button("Zustand der Action prüfen"):
+        try:
+            z = telegram_direkt.action_pruefen(neu_cfg["eingang"]["repo"])
+            (st.success("Die Action läuft.") if z["ok"] else st.warning(z["meldung"]))
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
     neu_cfg["eingang"]["abruf_minuten"] = st.number_input("PC schaut alle … Minuten in den Eingang", 10, 1440,
