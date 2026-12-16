@@ -34,6 +34,12 @@ STANDARD: dict = {
         "ig_max_anfragen": 250,              # Obergrenze Instagram-Anfragen je Lauf über instagrapi
         "hiker_max_anfragen": 400,           # Obergrenze bezahlter HikerAPI-Anfragen je Lauf (≈ 0,25 $)
     },
+    "auswertung": {
+        "weg": "claude_code",                 # claude_code (Claude-Abo, `claude -p`) | api (Schlüssel „anthropic_api_key“)
+        "modell": "claude-opus-5-5",
+        "automatisch": False,                 # neue gemerkte Inhalte im Hintergrund auswerten
+        "max_pro_lauf": 30,                   # Obergrenze Claude-Anfragen je Lauf (Kosten bzw. Abo-Kontingent)
+    },
     "datenschutz": {"loeschen_nach_tagen": 365},
     "landkarte": {
         "pfad": str(Path.home() / "code" / "Projektlandkarte"),

@@ -44,6 +44,11 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("sichern", help="Datenbank jetzt sichern")
     t = sub.add_parser("test-lokal", help="wenige Testanfragen: liefert Instagram Orte, Ortsposts und Hashtags?")
     t.add_argument("ort")
+    w_ = sub.add_parser("auswerten", help="gemerkte Inhalte nach Nützlichem durchsuchen (Claude)")
+    w_.add_argument("--max", type=int, default=None, help="höchstens so viele Inhalte")
+    w_.add_argument("--url", help="nur diesen Inhalt (neu) auswerten")
+    w_.add_argument("--regeln", action="store_true", help="nur die Regel-Funde zeigen, ohne Claude")
+    w_.add_argument("--markdown", help="Sammlung als Markdown in diese Datei schreiben")
     args = ap.parse_args(argv)
 
     if args.befehl in (None, "start"):
@@ -88,6 +93,31 @@ def main(argv: list[str] | None = None) -> int:
         from .quellen import instagram
         for zeile in instagram.diagnose(args.ort):
             print(zeile)
+        return 0
+    if args.befehl == "auswerten":
+        import json as _json
+        from .module import auswerten
+        if args.regeln:
+            for i in db.abfrage("SELECT * FROM inhalte ORDER BY erstellt"):
+                print(i["url"], _json.dumps(auswerten.regeln(i), ensure_ascii=False))
+        elif args.url:
+            i = db.eins("SELECT * FROM inhalte WHERE url = ?", (args.url,))
+            if not i:
+                print("Diesen Inhalt gibt es nicht.")
+                return 1
+            try:
+                print(_json.dumps(auswerten.auswerten(i), ensure_ascii=False, indent=2))
+            except auswerten.AuswertungsFehler as e:
+                print(e)
+                return 1
+        else:
+            n, fehler = auswerten.offene_auswerten(args.max, lambda k, g, i: print(f"{k + 1}/{g} {i['url']}"))
+            print(f"{n} ausgewertet")
+            for f in fehler:
+                print("Fehler:", f)
+        if args.markdown:
+            Path(args.markdown).write_text(auswerten.als_markdown(auswerten.sammlung()), encoding="utf-8")
+            print(f"Geschrieben: {args.markdown}")
         return 0
     if args.befehl == "sichern":
         from . import sicherung

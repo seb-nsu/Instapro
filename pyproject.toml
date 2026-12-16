@@ -18,6 +18,7 @@ dependencies = [
     "pynacl>=1.5",
     "requests>=2.31",
     "beautifulsoup4>=4.12",
+    "anthropic>=2.21",
 ]
 
 [project.optional-dependencies]
