@@ -121,12 +121,20 @@ CREATE TABLE IF NOT EXISTS lokal_treffer (
     lauf_id INTEGER NOT NULL, shortcode TEXT NOT NULL, PRIMARY KEY (lauf_id, shortcode)
 );
 
+CREATE TABLE IF NOT EXISTS lokal_konto_treffer (
+    lauf_id INTEGER NOT NULL, username TEXT NOT NULL,
+    gemeinde TEXT, km REAL, quelle TEXT,          -- web | kontosuche (mehrere mit Komma)
+    ortsbezug TEXT, privat INTEGER,               -- z. B. "Bio: Neckarsulm" oder leer
+    PRIMARY KEY (lauf_id, username)
+);
+
 CREATE TABLE IF NOT EXISTS lokal_accounts (
     username TEXT PRIMARY KEY, owner_id TEXT, profil_url TEXT,
     follower INTEGER, kategorie TEXT, business INTEGER, bio TEXT, externer_link TEXT,
     status TEXT NOT NULL DEFAULT 'neu',          -- neu | interessant | kontaktiert | uninteressant
     notiz TEXT, profil_geladen TEXT,
-    zuerst_gesehen TEXT NOT NULL, zuletzt_gesehen TEXT NOT NULL
+    zuerst_gesehen TEXT NOT NULL, zuletzt_gesehen TEXT NOT NULL,
+    voller_name TEXT, privat INTEGER, stadt TEXT
 );
 
 CREATE TABLE IF NOT EXISTS protokoll (
@@ -145,6 +153,18 @@ def datei() -> Path:
     return einstellungen.pfad("instapro.db")
 
 
+# Spalten, die nach der ersten Version dazukamen (bestehende Datenbanken bekommen sie hier)
+NACHTRAEGE = {"lokal_accounts": {"voller_name": "TEXT", "privat": "INTEGER", "stadt": "TEXT"}}
+
+
+def _nachruesten(con: sqlite3.Connection) -> None:
+    for tabelle, spalten in NACHTRAEGE.items():
+        da = {r[1] for r in con.execute(f"PRAGMA table_info({tabelle})")}
+        for name, typ in spalten.items():
+            if name not in da:
+                con.execute(f"ALTER TABLE {tabelle} ADD COLUMN {name} {typ}")
+
+
 def verbindung() -> sqlite3.Connection:
     con = getattr(_lokal, "con", None)
     if con is None:
@@ -153,6 +173,7 @@ def verbindung() -> sqlite3.Connection:
         con.execute("PRAGMA journal_mode=WAL")
         con.execute("PRAGMA foreign_keys=ON")
         con.executescript(SCHEMA)
+        _nachruesten(con)
         _lokal.con = con
     return con
 

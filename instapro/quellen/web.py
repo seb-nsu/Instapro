@@ -6,6 +6,7 @@ Ist die Spürnase nicht installiert, gibt es einen einfachen Rückfall über req
 from __future__ import annotations
 
 import ipaddress
+import re
 import socket
 from urllib.parse import urlsplit
 
@@ -115,3 +116,47 @@ def youtube_text(url: str) -> dict:
                 "hat_untertitel": bool(meta.get("has_transcript"))}
     except Exception as e:  # noqa: BLE001
         return {"titel": "", "text": "", "fehler": str(e)[:300]}
+
+
+# Pfade auf instagram.com, die keine Profile sind
+_KEINE_PROFILE = {"p", "reel", "reels", "tv", "explore", "stories", "accounts", "about", "developer", "legal",
+                  "directory", "web", "popular", "direct", "emails", "challenge", "privacy", "help", "session",
+                  "locations", "tags", "topics", "s", "ar", "api", "graphql", "static", "data"}
+_PROFIL_URL = re.compile(r"instagram\.com/([A-Za-z0-9._]{1,30})(?:/|\?|#|$)", re.I)
+_PROFIL_TITEL = re.compile(r"\(@([A-Za-z0-9._]{1,30})\)")
+
+
+def profilnamen(treffer: list[dict]) -> list[str]:
+    """Benutzernamen aus Suchtreffern (URL instagram.com/<name>/ oder Titel „Name (@name)“)."""
+    namen: list[str] = []
+    for t in treffer:
+        kandidaten = []
+        m = _PROFIL_URL.search(t.get("url") or "")
+        if m:
+            kandidaten.append(m.group(1))
+        kandidaten += _PROFIL_TITEL.findall(t.get("title") or t.get("titel") or "")
+        for k in kandidaten:
+            k = k.lower().rstrip(".")
+            if k and k not in _KEINE_PROFILE and not k.startswith("_") and k not in namen:
+                namen.append(k)
+    return namen
+
+
+def instagram_profile_suchen(begriff: str, limit: int = 30) -> list[str]:
+    """Sucht im Web (Spürnase, ohne Login) nach Instagram-Profilen zu einem Begriff."""
+    schluessel = f"websuche_ig:{begriff.lower()}"
+    if (treffer := db.cache_hole(schluessel, 7 * db.TAG)) is not None:
+        return treffer
+    if not spuernase_da():
+        db.log("Websuche nicht möglich: Spürnase ist nicht installiert (installieren.ps1 erneut ausführen).",
+               "warnung")
+        return []
+    from spuernase.search import search
+    env = search(begriff, sources="web", site="instagram.com", limit=limit, lang="de")
+    if not env.get("ok"):
+        fehler = (env.get("error") or {}).get("message") or "unbekannt"
+        db.log(f"Websuche „{begriff}“ fehlgeschlagen: {fehler}", "warnung")
+        return []
+    namen = profilnamen(env.get("items") or [])
+    db.cache_setze(schluessel, namen)
+    return namen

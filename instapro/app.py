@@ -301,7 +301,7 @@ with reiter[4]:
                 elif schl == "person":
                     fl[schl]["art"] = st.radio("Art", ["person", "unternehmen"], horizontal=True, key="f_p", label_visibility="collapsed",
                                                format_func=str.capitalize)
-                    st.caption("braucht eine Profilabfrage pro Account, läuft immer zuletzt")
+                    st.caption("wirkt auf die geprüften Profile")
         if st.form_submit_button("Suche starten", type="primary"):
             par.update(ort=ort, radius_km=radius, auswahl=auswahl or ["accounts"])
             try:
@@ -323,31 +323,36 @@ with reiter[4]:
         lauf = next(l for l in laeufe if l["id"] == lid)
         par = json.loads(lauf["parameter"])
         alle_zeigen = st.toggle("Auch Ausgefilterte zeigen", value=False)
+        nur_ortsbezug = st.toggle("Nur Accounts mit Ort aus dem Umkreis in Name oder Bio", value=True)
         posts = db.abfrage("SELECT p.* FROM lokal_treffer t JOIN lokal_posts p ON p.shortcode = t.shortcode "
                            "WHERE t.lauf_id = ? ORDER BY p.entfernung_km, p.datum DESC", (lid,))
-        konten = {a["username"]: a for a in db.abfrage(
-            "SELECT * FROM lokal_accounts WHERE username IN (SELECT p.username FROM lokal_treffer t "
-            "JOIN lokal_posts p ON p.shortcode = t.shortcode WHERE t.lauf_id = ?)", (lid,))}
+        treffer = db.abfrage("SELECT t.*, a.follower, a.business, a.kategorie, a.bio, a.status, a.notiz, "
+                             "a.zuerst_gesehen, a.profil_url, a.profil_geladen FROM lokal_konto_treffer t "
+                             "JOIN lokal_accounts a ON a.username = t.username WHERE t.lauf_id = ? "
+                             "ORDER BY t.ortsbezug IS NULL, t.km, a.follower DESC", (lid,))
+        konten = {t["username"]: t for t in treffer}
         sicht = [p for p in posts if alle_zeigen or lokal.sichtbar(p, par, konten.get(p["username"]))]
+        konten_sicht = [t for t in treffer if alle_zeigen or (
+            (t["ortsbezug"] or not nur_ortsbezug) and not lokal.konto_verletzt(t, par["filter"], "nachher")
+            and not lokal.konto_verletzt(t, par["filter"], "vorher"))]
         gemeinden = json.loads(lauf["gemeinden"])
-        st.caption(f"{len(gemeinden)} Gemeinden · {len(posts)} Posts gefunden · {len(sicht)} angezeigt · "
-                   f"🆕 = seit dem letzten Mal neu")
+        st.caption(f"{len(gemeinden)} Gemeinden · {len(treffer)} Accounts gefunden, "
+                   f"{sum(1 for t in treffer if t['ortsbezug'])} mit Ortsbezug, {len(konten_sicht)} angezeigt · "
+                   f"{len(posts)} Posts · 🆕 = seit dem letzten Mal neu")
         if "accounts" in par["auswahl"]:
             st.subheader("Accounts")
-            akk = {}
-            for p in sicht:
-                a = konten.get(p["username"], {})
-                x = akk.setdefault(p["username"], {
-                    "neu": "🆕" if a.get("zuerst_gesehen", "") >= lauf["erstellt"] else "",
-                    "account": a.get("profil_url") or f"https://www.instagram.com/{p['username']}/",
-                    "posts": 0, "km": p["entfernung_km"], "gemeinde": p["gemeinde"],
-                    "follower": a.get("follower"), "art": "" if a.get("business") is None else
-                    ("Unternehmen" if a["business"] else "Person"), "kategorie": a.get("kategorie"),
-                    "status": a.get("status", "neu"), "notiz": a.get("notiz") or "", "_name": p["username"]})
-                x["posts"] += 1
-                x["km"] = min(x["km"], p["entfernung_km"] or 999)
+            akk = [{
+                "neu": "🆕" if (t["zuerst_gesehen"] or "") >= lauf["erstellt"] else "",
+                "account": t["profil_url"] or f"https://www.instagram.com/{t['username']}/",
+                "ortsbezug": t["ortsbezug"] or "", "gemeinde": t["gemeinde"], "km": round(t["km"] or 0, 1),
+                "follower": t["follower"],
+                "art": "" if t["business"] is None else ("Unternehmen" if t["business"] else "Person"),
+                "kategorie": t["kategorie"] or "", "privat": "ja" if t["privat"] else "",
+                "gefunden über": (t["quelle"] or "").replace("kontosuche", "Instagram-Suche").replace("web", "Websuche"),
+                "bio": (t["bio"] or "")[:160], "status": t["status"] or "neu", "notiz": t["notiz"] or "",
+                "_name": t["username"]} for t in konten_sicht]
             if akk:
-                df = pd.DataFrame(sorted(akk.values(), key=lambda x: (-x["posts"], x["km"])))
+                df = pd.DataFrame(akk)
                 bearb = st.data_editor(
                     df.drop(columns=["_name"]), hide_index=True, width="stretch", key=f"akk{lid}",
                     disabled=[c for c in df.columns if c not in {"status", "notiz"}],
@@ -361,8 +366,10 @@ with reiter[4]:
                             lokal.setze_account(alt["_name"], status=neu_["status"], notiz=neu_["notiz"] or None)
                     st.rerun()
                 k[1].download_button("Accounts als CSV", export.csv_text(
-                    [{k2: v for k2, v in r.items() if not k2.startswith("_")} for r in akk.values()]),
+                    [{k2: v for k2, v in r.items() if not k2.startswith("_")} for r in akk]),
                     f"accounts-{lauf['ort']}.csv", "text/csv")
+            elif treffer:
+                st.info("Alle gefundenen Accounts sind ausgeblendet. Schalte oben „Nur Accounts mit Ort …“ aus.")
         typen = [a for a in par["auswahl"] if a in lokal.AUSWAHL]
         if typen:
             st.subheader("Posts, Reels und Videos")

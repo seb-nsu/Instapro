@@ -1,7 +1,12 @@
 """Modul 2: Lokal-Finder. Accounts, Posts, Reels und Videos rund um einen Ort finden.
 
-Ablauf: Ort → Koordinaten → Gemeinden im Umkreis (OpenStreetMap) → je Gemeinde Instagram-Orte
-(TopSearch) und den Gemeinde-Hashtag → Posts → Accounts. Videos werden nur gefunden, nicht geladen.
+Ablauf: Ort → Koordinaten → Gemeinden im Umkreis (OpenStreetMap) → je Gemeinde Kandidaten aus der
+Websuche (Spürnase, site:instagram.com, ohne Login) und der Instagram-Kontosuche → jedes Profil einzeln
+prüfen (Bio, Follower, Person/Firma, Ort in Name oder Bio) → auf Wunsch die neuesten Posts dieser Accounts.
+Videos werden nur gefunden, nicht geladen.
+
+Instagram gibt Posts nach Ort oder Hashtag seit Ende 2026 nicht mehr heraus (404 auf allen bekannten
+Wegen, Test 16.12.2026). Deshalb führt der Weg über die Accounts.
 
 Jeder Filter hat drei Stellungen:
 - aus
@@ -15,7 +20,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from .. import db, einstellungen, geo
-from ..quellen import instagram
+from ..quellen import instagram, web
 from .speicher import ohne_kontaktdaten
 
 FILTER = {
@@ -112,6 +117,48 @@ def neuer_lauf(parameter: dict) -> int:
          json.dumps(liste, ensure_ascii=False), db.jetzt()))
 
 
+def _norm(text: str) -> str:
+    text = (text or "").lower()
+    for a, b in (("ä", "ae"), ("ö", "oe"), ("ü", "ue"), ("ß", "ss")):
+        text = text.replace(a, b)
+    return "".join(ch if ch.isalnum() else " " for ch in text)
+
+
+def ortsbezug(username: str, voller_name: str, bio: str, gemeinden: list[dict], stadt: str = "") -> dict | None:
+    """Nennt der Account eine Gemeinde aus dem Umkreis in Geschäftsadresse, Name oder Bio? Nächste gewinnt."""
+    teile = {"Adresse": _norm(stadt), "Name": _norm(f"{username} {voller_name}"), "Bio": _norm(bio)}
+    kompakt = {k: v.replace(" ", "") for k, v in teile.items()}
+    beste = None
+    for g in gemeinden:
+        n = _norm(g["name"]).strip()
+        if len(n) < 3:
+            continue
+        for wo in ("Adresse", "Name", "Bio"):
+            treffer = f" {n} " in f" {teile[wo]} " or (len(n) >= 6 and n.replace(" ", "") in kompakt[wo])
+            if treffer and (beste is None or g["km"] < beste["km"]):
+                beste = {"gemeinde": g["name"], "km": g["km"], "text": f"{wo}: {g['name']}"}
+                break
+    return beste
+
+
+def _kandidat(lauf_id: int, name: str, g: dict, quelle: str, owner_id: str = "", privat: bool | None = None):
+    jetzt = db.jetzt()
+    with db.transaktion() as con:
+        con.execute(
+            "INSERT INTO lokal_accounts (username, owner_id, profil_url, zuerst_gesehen, zuletzt_gesehen) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(username) DO UPDATE SET zuletzt_gesehen = excluded.zuletzt_gesehen",
+            (name, owner_id or None, f"https://www.instagram.com/{name}/", jetzt, jetzt))
+        alt = con.execute("SELECT quelle FROM lokal_konto_treffer WHERE lauf_id = ? AND username = ?",
+                          (lauf_id, name)).fetchone()
+        if alt is None:
+            con.execute("INSERT INTO lokal_konto_treffer (lauf_id, username, gemeinde, km, quelle, privat) "
+                        "VALUES (?, ?, ?, ?, ?, ?)",
+                        (lauf_id, name, g["name"], g["km"], quelle, None if privat is None else int(privat)))
+        elif quelle not in (alt[0] or "").split(","):
+            con.execute("UPDATE lokal_konto_treffer SET quelle = ? WHERE lauf_id = ? AND username = ?",
+                        (f"{alt[0]},{quelle}", lauf_id, name))
+
+
 def lauf(lauf_id: int) -> tuple[str, bool]:
     """Arbeitet einen Lauf ab (fortsetzbar). Gibt (Zusammenfassung, fertig) zurück."""
     l = db.eins("SELECT * FROM lokal_laeufe WHERE id = ?", (lauf_id,))
@@ -119,63 +166,114 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
     f = parameter["filter"]
     cfg = einstellungen.lade()["lokal"]
     erledigt_key = f"lokal_lauf:{lauf_id}"
-    erledigt = set(json.loads(db.meta_hole(erledigt_key, "[]")))
-    zaehler: dict[str, int] = {}
-    for r in db.abfrage("SELECT p.username, COUNT(*) AS n FROM lokal_treffer t JOIN lokal_posts p "
-                        "ON p.shortcode = t.shortcode WHERE t.lauf_id = ? GROUP BY p.username", (lauf_id,)):
-        zaehler[r["username"]] = r["n"]
+    erledigt = set(json.loads(db.meta_hole(erledigt_key, "") or "[]"))
+    gemeinden = json.loads(l["gemeinden"])
 
-    nur_accounts = parameter["auswahl"] == ["accounts"]
-    gefunden = 0
-    leer: list[str] = []
-    for g in json.loads(l["gemeinden"]):
-        quellen = [f"hashtag:{geo.hashtag_fuer(g['name'])}"]
-        if f"orte:{g['name']}" not in erledigt:
+    def fertig(schritt: str) -> None:
+        erledigt.add(schritt)
+        db.meta_setze(erledigt_key, json.dumps(sorted(erledigt)))
+
+    # 1) Kandidaten sammeln: Websuche (ohne Instagram) und Instagram-Kontosuche (eine Anfrage je Gemeinde)
+    for g in gemeinden:
+        if f"web:{g['name']}" not in erledigt:
+            for vorlage in cfg["web_suchbegriffe"]:
+                for name in web.instagram_profile_suchen(vorlage.format(gemeinde=g["name"])):
+                    _kandidat(lauf_id, name, g, "web")
+            fertig(f"web:{g['name']}")
+        if f"konten:{g['name']}" not in erledigt:
             try:
-                orte = instagram.orte_suchen(g["name"], g["lat"], g["lon"])
+                for k in instagram.konten_suchen(g["name"]):
+                    _kandidat(lauf_id, k["username"], g, "kontosuche", k["owner_id"], k["privat"])
             except instagram.NichtGefunden as e:
-                db.log(f"Lokal-Finder: Ortssuche {g['name']} nicht gefunden ({e})", "warnung")
-                orte = []
-            orte = [o for o in orte if o.get("lat") is not None
-                    and geo.entfernung_km(g["lat"], g["lon"], o["lat"], o["lng"]) <= 8][:cfg["max_orte_pro_gemeinde"]]
-            db.cache_setze(f"lokal_orte:{lauf_id}:{g['name']}", orte)
-            erledigt.add(f"orte:{g['name']}")
-            db.meta_setze(erledigt_key, json.dumps(sorted(erledigt)))
-        orte = db.cache_hole(f"lokal_orte:{lauf_id}:{g['name']}", 30 * db.TAG) or []
-        quellen = [f"ort:{o['id']}" for o in orte] + quellen
-        for q in quellen:
-            if q in erledigt:
+                db.log(f"Lokal-Finder: Kontosuche {g['name']} nicht möglich ({str(e)[:120]})", "warnung")
+            fertig(f"konten:{g['name']}")
+
+    # 2) Profile prüfen (eine Anfrage je Account, höchstens max_profile_pro_lauf)
+    budget = int(cfg["max_profile_pro_lauf"])
+    frisch = (datetime.now(timezone.utc) - timedelta(days=30)).isoformat()
+    kandidaten = db.abfrage(
+        "SELECT t.username, t.quelle, a.profil_geladen FROM lokal_konto_treffer t "
+        "JOIN lokal_accounts a ON a.username = t.username WHERE t.lauf_id = ? "
+        "ORDER BY (t.quelle LIKE '%,%') DESC, t.km, t.username", (lauf_id,))
+    geprueft = 0
+    for k in kandidaten:
+        if f"profil:{k['username']}" in erledigt:
+            continue
+        if not (k["profil_geladen"] and k["profil_geladen"] >= frisch):
+            if geprueft >= budget:
                 continue
-            art, kennung = q.split(":", 1)
-            ort_info = next((o for o in orte if o["id"] == kennung), None) if art == "ort" else None
-            grenze = cfg["max_posts_pro_ort"] if art == "ort" else cfg["max_posts_pro_hashtag"]
             try:
-                it = instagram.ort_posts(kennung) if art == "ort" else instagram.hashtag_posts(kennung)
-                n = _quelle_lesen(it, lauf_id, l, g, q, ort_info, f, zaehler, grenze, nur_accounts)
-                gefunden += n
-                if n == 0:
-                    leer.append(q)
-            except instagram.NichtGefunden as e:
-                db.log(f"Lokal-Finder: {q} nicht gefunden ({str(e)[:120]})", "warnung")
-                leer.append(q)
-            erledigt.add(q)
-            db.meta_setze(erledigt_key, json.dumps(sorted(erledigt)))
+                profil_aktualisieren(k["username"])
+            except instagram.NichtGefunden:
+                fertig(f"profil:{k['username']}")
+                continue
+            geprueft += 1
+        a = db.eins("SELECT * FROM lokal_accounts WHERE username = ?", (k["username"],))
+        bezug = ortsbezug(a["username"], a["voller_name"] or "", a["bio"] or "", gemeinden, a["stadt"] or "")
+        if bezug:
+            db.ausfuehren("UPDATE lokal_konto_treffer SET ortsbezug = ?, gemeinde = ?, km = ? "
+                          "WHERE lauf_id = ? AND username = ?",
+                          (bezug["text"], bezug["gemeinde"], bezug["km"], lauf_id, k["username"]))
+        if a["privat"] is not None:
+            db.ausfuehren("UPDATE lokal_konto_treffer SET privat = ? WHERE lauf_id = ? AND username = ?",
+                          (a["privat"], lauf_id, k["username"]))
+        fertig(f"profil:{k['username']}")
 
-    if f.get("person", {}).get("modus") in {"vorher", "nachher"}:
-        _profile_laden(lauf_id, f["person"])
+    # 3) Neueste Posts der passenden Accounts (nur wenn Reels/Videos/Posts gewählt)
+    gelesen = 0
+    if any(a in AUSWAHL for a in parameter["auswahl"]):
+        n_pro = int(f.get("max_pro_account", {}).get("n", 3)) if f.get("max_pro_account", {}).get("modus") != "aus" \
+            else 3
+        zaehler: dict[str, int] = {}
+        for t in db.abfrage("SELECT t.*, a.business, a.bio FROM lokal_konto_treffer t JOIN lokal_accounts a "
+                            "ON a.username = t.username WHERE t.lauf_id = ? AND t.ortsbezug IS NOT NULL "
+                            "AND COALESCE(t.privat, 0) = 0 ORDER BY t.km", (lauf_id,)):
+            if f"posts:{t['username']}" in erledigt:
+                continue
+            if konto_verletzt(t, f, "vorher"):
+                fertig(f"posts:{t['username']}")
+                continue
+            try:
+                it, _ = instagram.profil_posts(t["username"])
+                g = {"name": t["gemeinde"], "km": t["km"]}
+                gelesen += _quelle_lesen(it, lauf_id, l, g, f"profil:{t['username']}", None, f, zaehler, n_pro,
+                                         False, km_fest=t["km"])
+            except instagram.NichtGefunden:
+                pass
+            fertig(f"posts:{t['username']}")
+
     db.ausfuehren("UPDATE lokal_laeufe SET fertig = ? WHERE id = ?", (db.jetzt(), lauf_id))
     db.meta_setze(erledigt_key, "")
-    neu = db.eins("SELECT COUNT(*) AS n FROM lokal_posts WHERE lauf_id = ?", (lauf_id,))["n"]  # erstmals gesehen
-    if leer:
-        db.log(f"Lokal-Finder Lauf {lauf_id}: {len(leer)} Quellen ohne Posts, z. B. {', '.join(leer[:5])}",
-               "warnung" if gefunden == 0 else "info")
-    if gefunden == 0:
-        return ("0 Posts gelesen. Instagram hat für keinen Ort und keinen Hashtag etwas geliefert; "
-                "Einzelheiten im Protokoll (Übersicht) oder mit „instapro test-lokal <Ort>“."), True
-    return f"{gefunden} Posts gelesen, {neu} neu seit dem letzten Mal", True
+    gesamt = db.eins("SELECT COUNT(*) n, SUM(ortsbezug IS NOT NULL) m FROM lokal_konto_treffer WHERE lauf_id = ?",
+                     (lauf_id,))
+    text = (f"{gesamt['n']} Accounts gefunden, {gesamt['m'] or 0} mit Ort in Name oder Bio, "
+            f"{geprueft} Profile geprüft")
+    if gelesen:
+        text += f", {gelesen} Posts gelesen"
+    if not gesamt["n"]:
+        text = "Keine Accounts gefunden. Einzelheiten im Protokoll (Übersicht) oder mit „instapro test-lokal <Ort>“."
+    return text, True
 
 
-def _quelle_lesen(it, lauf_id, l, g, quelle, ort_info, f, zaehler, grenze, nur_accounts) -> int:
+def konto_verletzt(konto: dict, f: dict, modus: str) -> list[str]:
+    """Filter, die auf einen Account wirken: Person/Unternehmen und Stichworte (auf die Bio)."""
+    raus = []
+    fp = f.get("person", {})
+    if fp.get("modus") == modus and konto.get("business") is not None:
+        if bool(konto["business"]) != (fp.get("art") == "unternehmen"):
+            raus.append("person")
+    fs = f.get("stichworte", {})
+    if fs.get("modus") == modus:
+        text = (konto.get("bio") or "").lower()
+        mit = [w.strip().lower() for w in fs.get("enthaelt", []) if w.strip()]
+        ohne = [w.strip().lower() for w in fs.get("ohne", []) if w.strip()]
+        if (mit and not any(w in text for w in mit)) or any(w in text for w in ohne):
+            raus.append("stichworte")
+    return raus
+
+
+def _quelle_lesen(it, lauf_id, l, g, quelle, ort_info, f, zaehler, grenze, nur_accounts,
+                  km_fest: float | None = None) -> int:
     zu_alt_in_folge = 0
     gelesen = 0
     while gelesen < grenze:
@@ -192,6 +290,8 @@ def _quelle_lesen(it, lauf_id, l, g, quelle, ort_info, f, zaehler, grenze, nur_a
             km, bezug = geo.entfernung_km(l["lat"], l["lon"], d["ort"]["lat"], d["ort"]["lng"]), "ortsmarkierung"
         elif ort_info and ort_info.get("lat") is not None:
             km, bezug = geo.entfernung_km(l["lat"], l["lon"], ort_info["lat"], ort_info["lng"]), "ortsmarkierung"
+        elif km_fest is not None:
+            km, bezug = km_fest, "bio"
         else:
             km, bezug = g["km"], "gemeinde"
         p = {**d, "username": d["autor"], "entfernung_km": km, "entfernung_bezug": bezug}
@@ -235,32 +335,13 @@ def _speichere_post(p, lauf_id, g, quelle, ort_info, nachher, nur_accounts) -> N
             (p["username"], p["owner_id"], f"https://www.instagram.com/{p['username']}/", jetzt, jetzt))
 
 
-def _profile_laden(lauf_id: int, f_person: dict) -> None:
-    """Person/Unternehmen: Profile der gefundenen Accounts laden (nur ungeladene, eine Anfrage je Account)."""
-    namen = [r["username"] for r in db.abfrage(
-        "SELECT DISTINCT a.username FROM lokal_accounts a JOIN lokal_posts p ON p.username = a.username "
-        "JOIN lokal_treffer t ON t.shortcode = p.shortcode WHERE t.lauf_id = ? AND a.profil_geladen IS NULL",
-        (lauf_id,))]
-    will_unternehmen = f_person.get("art") == "unternehmen"
-    for name in namen:
-        try:
-            profil_aktualisieren(name)
-        except instagram.NichtGefunden:
-            continue
-        a = db.eins("SELECT business FROM lokal_accounts WHERE username = ?", (name,))
-        if f_person["modus"] == "vorher" and bool(a["business"]) != will_unternehmen:
-            db.ausfuehren("UPDATE lokal_posts SET gefiltert = TRIM(COALESCE(gefiltert, '') || ',person', ',') "
-                          "WHERE username = ? AND shortcode IN (SELECT shortcode FROM lokal_treffer WHERE lauf_id = ?)",
-                          (name, lauf_id))
-
-
 def profil_aktualisieren(name: str) -> dict:
     p = instagram.profil(name)
     db.ausfuehren(
-        "UPDATE lokal_accounts SET follower=?, kategorie=?, business=?, bio=?, externer_link=?, profil_geladen=? "
-        "WHERE username=?",
+        "UPDATE lokal_accounts SET follower=?, kategorie=?, business=?, bio=?, externer_link=?, profil_geladen=?, "
+        "voller_name=?, privat=?, stadt=?, owner_id=COALESCE(owner_id, ?) WHERE username=?",
         (p["follower"], p["kategorie"], int(p["business"]), ohne_kontaktdaten(p["bio"])[:1000],
-         p["externer_link"], db.jetzt(), name))
+         p["externer_link"], db.jetzt(), p["voller_name"], int(p["privat"]), p.get("stadt") or None, p["owner_id"], name))
     return p
 
 
@@ -282,6 +363,6 @@ def aufraeumen(tage: int) -> int:
 
 
 def alles_loeschen() -> None:
-    for t in ("lokal_treffer", "lokal_posts", "lokal_accounts", "lokal_laeufe"):
+    for t in ("lokal_treffer", "lokal_konto_treffer", "lokal_posts", "lokal_accounts", "lokal_laeufe"):
         db.ausfuehren(f"DELETE FROM {t}")
 
