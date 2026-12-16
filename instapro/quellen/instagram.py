@@ -256,48 +256,85 @@ def naechster(it) -> Any | None:
             return None
 
 
-# Instagram hat die Ortssuche mehrfach umgezogen. Wir probieren die Wege der Reihe nach und merken uns,
-# welcher zuletzt Orte geliefert hat. Jeder Weg ist genau eine Anfrage mit Pause davor.
-ORTSUCHE_WEGE = ("topsearch_alt", "topsearch_api", "fbsearch_places")
+# Die Web-Endpunkte für Orte und Hashtags (web/search/topsearch, explore/locations, tags/web_info) gibt
+# Instagram nicht mehr heraus (404, Test 16.12.2026). Der Lokal-Finder nutzt deshalb die Mobil-Schnittstelle
+# auf i.instagram.com mit derselben Sitzung (wie Instaloader es für Stories tut). Jede Anfrage einzeln,
+# mit Pause davor; 429/401 sperren wie überall.
+
+API = "https://i.instagram.com/api/v1/"
 
 
-def _orte_aus(daten: dict) -> list[dict]:
-    """Liest Orte aus einer Antwort von topsearch ('places') oder fbsearch/places ('items')."""
+def _mobil(path: str, *, params: dict | None = None, data: dict | None = None) -> dict:
+    """GET (params) oder POST (data) an die Mobil-Schnittstelle, mit den Kopfzeilen von Instaloader."""
+    import time
+    from base64 import b64encode
+
+    from instaloader import exceptions as ex
+    from instaloader.instaloadercontext import copy_session
+    ctx = loader().context
+    with copy_session(ctx._session, ctx.request_timeout) as s:
+        if ctx.user_id is not None:
+            s.headers["ig-intended-user-id"] = str(ctx.user_id)
+        s.headers["x-pigeon-rawclienttime"] = f"{time.time():.6f}"
+        s.headers.update(ctx.iphone_headers)
+        cookies = s.cookies.get_dict()
+        if "authorization" not in s.headers and ctx.user_id is not None and cookies.get("sessionid"):
+            token = b64encode(json.dumps({"ds_user_id": str(ctx.user_id), "sessionid": cookies["sessionid"]},
+                                         separators=(",", ":")).encode()).decode()
+            s.headers["authorization"] = f"Bearer IGT:2:{token}"
+        for kopf, keks in (("x-mid", "mid"), ("ig-u-ds-user-id", "ds_user_id"), ("x-ig-device-id", "ig_did"),
+                           ("x-ig-family-device-id", "ig_did")):
+            if keks in cookies and kopf not in s.headers:
+                s.headers[kopf] = cookies[keks]
+        url = API + path
+        r = s.post(url, data=data, params=params) if data is not None else s.get(url, params=params)
+    text = r.text[:300]
+    if r.status_code == 404:
+        raise ex.QueryReturnedNotFoundException(f"{path}: 404")
+    if r.status_code in (401, 429) or "Please wait" in text:
+        raise ex.TooManyRequestsException(f"{path}: {r.status_code} {text[:120]}")
+    if r.status_code == 400 and ("login_required" in text or "checkpoint" in text or "challenge" in text):
+        raise ex.LoginRequiredException(f"{path}: {text[:120]}")
+    if r.status_code != 200:
+        raise ex.ConnectionException(f"{path}: HTTP {r.status_code} {text[:160]}")
+    try:
+        return r.json()
+    except ValueError as e:
+        raise ex.ConnectionException(f"{path}: keine JSON-Antwort ({text[:80]!r})") from e
+
+
+def _orte_aus(daten: dict, lat: float | None = None, lng: float | None = None) -> list[dict]:
+    """Orte aus location_search ('venues') oder fbsearch/places ('items')."""
     out = []
-    for eintrag in (daten.get("places") or []) + (daten.get("items") or []):
-        place = eintrag.get("place") or eintrag
-        loc = place.get("location") or {}
-        pk = loc.get("pk") or loc.get("facebook_places_id") or loc.get("id")
+    eintraege = [e for e in (daten.get("venues") or [])] + [e.get("location") or e for e in (daten.get("items") or [])]
+    for loc in eintraege:
+        pk = loc.get("pk") or loc.get("external_id") or loc.get("facebook_places_id") or loc.get("id")
         if not pk:
             continue
-        out.append({"id": str(pk), "name": loc.get("name") or place.get("title", ""),
-                    "slug": place.get("slug"), "lat": loc.get("lat"), "lng": loc.get("lng")})
+        out.append({"id": str(pk), "name": loc.get("name") or "", "slug": loc.get("slug"),
+                    "lat": loc.get("lat", lat), "lng": loc.get("lng", lng)})
     return out
 
 
-def _ortsuche_anfrage(L, weg: str, name: str) -> dict:
-    if weg == "topsearch_alt":
-        return L.context.get_json("web/search/topsearch/",
-                                  {"context": "blended", "query": name, "include_reel": False, "__a": 1})
-    if weg == "topsearch_api":
-        return L.context.get_json("api/v1/web/search/topsearch/", {"context": "place", "query": name})
-    return L.context.get_iphone_json("api/v1/fbsearch/places/", {"query": name, "count": 20})
+ORTSUCHE_WEGE = ("location_search", "fbsearch_places")
 
 
-def orte_suchen(name: str) -> list[dict]:
-    """Instagram-Orte zu einem Ortsnamen. Probiert die bekannten Suchwege, bis einer Orte liefert."""
-    L = loader()
+def _ortsuche_anfrage(weg: str, name: str, lat: float, lng: float) -> dict:
+    if weg == "location_search":
+        return _mobil("location_search/", params={"latitude": lat, "longitude": lng, "search_query": name})
+    return _mobil("fbsearch/places/", params={"search_surface": "places_search_page", "timezone_offset": 3600,
+                                              "lat": lat, "lng": lng, "count": 30, "query": name})
+
+
+def orte_suchen(name: str, lat: float, lng: float) -> list[dict]:
+    """Instagram-Orte bei einer Gemeinde. Probiert die Suchwege, der zuletzt erfolgreiche zuerst."""
     zuletzt = db.meta_hole("ig_ortsuche_weg", "")
-    wege = sorted(ORTSUCHE_WEGE, key=lambda w: w != zuletzt)
     fehler = []
-    for weg in wege:
+    for weg in sorted(ORTSUCHE_WEGE, key=lambda w: w != zuletzt):
         pacing.warte()
         try:
             with fehlerbehandlung():
-                orte = _orte_aus(_ortsuche_anfrage(L, weg, name))
-        except NichtGefunden as e:
-            fehler.append(f"{weg}: nicht gefunden ({str(e)[:80]})")
-            continue
+                orte = _orte_aus(_ortsuche_anfrage(weg, name, lat, lng), lat, lng)
         except (pacing.Gesperrt, NichtAngemeldet):
             raise
         except Exception as e:  # noqa: BLE001 - ein Weg kaputt: nächsten probieren, aber protokollieren
@@ -312,56 +349,117 @@ def orte_suchen(name: str) -> list[dict]:
     return []
 
 
+def _medien_aus_sections(daten: dict) -> Iterator[dict]:
+    for section in daten.get("sections") or []:
+        lc = section.get("layout_content") or {}
+        for key in ("medias", "fill_items"):
+            for m in lc.get(key) or []:
+                if isinstance(m, dict) and isinstance(m.get("media"), dict):
+                    yield m["media"]
+        obt = lc.get("one_by_two_item") or {}
+        if isinstance(obt.get("media"), dict):
+            yield obt["media"]
+        for m in ((obt.get("clips") or {}).get("items") or []):
+            if isinstance(m, dict) and isinstance(m.get("media"), dict):
+                yield m["media"]
+
+
+def _sections_iterator(path: str, grunddaten: dict) -> Iterator[dict]:
+    """Blättert durch eine 'sections'-Antwort. Jede Seite ist eine Anfrage (Pause davor in naechster)."""
+    daten = _mobil(path, data=grunddaten)
+    while True:
+        yield from (iphone_zu_dict(m) for m in _medien_aus_sections(daten))
+        if not (daten.get("more_available") and daten.get("next_max_id")):
+            return
+        weiter = dict(grunddaten, max_id=daten["next_max_id"])
+        if daten.get("next_page") is not None:
+            weiter["page"] = daten["next_page"]
+        if daten.get("next_media_ids") is not None:
+            weiter["next_media_ids"] = json.dumps(daten["next_media_ids"])
+        pacing.warte()
+        daten = _mobil(path, data=weiter)
+
+
+def ort_posts(ort_id: str) -> Iterator[dict]:
+    """Neueste Posts an einem Instagram-Ort (Mobil-Schnittstelle). Liefert fertige Dicts."""
+    return _sections_iterator(f"locations/{ort_id}/sections/", {"tab": "recent"})
+
+
+def hashtag_posts(tag: str) -> Iterator[dict]:
+    """Neueste Posts zu einem Hashtag (Mobil-Schnittstelle). Liefert fertige Dicts."""
+    return _sections_iterator(f"tags/{tag}/sections/", {"tab": "recent", "include_persistent": "false"})
+
+
+_MEDIENTYP = {1: "bild", 2: "video", 8: "karussell"}
+
+
+def iphone_zu_dict(m: dict) -> dict[str, Any]:
+    """Wandelt ein Medien-Objekt der Mobil-Schnittstelle in dasselbe Format wie post_zu_dict, ohne Nachladen."""
+    from datetime import datetime, timezone
+    typ = "reel" if m.get("product_type") == "clips" else _MEDIENTYP.get(m.get("media_type"), "bild")
+    user = m.get("user") or m.get("owner") or {}
+    caption = (m.get("caption") or {}).get("text") or ""
+    loc = m.get("location") or None
+    ort = None
+    if loc and (loc.get("pk") or loc.get("id")):
+        ort = {"id": str(loc.get("pk") or loc.get("id")), "name": loc.get("name", ""),
+               "lat": loc.get("lat"), "lng": loc.get("lng")}
+    code = m.get("code") or ""
+    return {
+        "shortcode": code,
+        "url": f"https://www.instagram.com/{'reel' if typ == 'reel' else 'p'}/{code}/",
+        "typ": typ,
+        "autor": user.get("username") or "",
+        "owner_id": str(user.get("pk") or user.get("id") or ""),
+        "datum": datetime.fromtimestamp(int(m.get("taken_at") or 0), timezone.utc).replace(microsecond=0).isoformat(),
+        "caption": caption,
+        "hashtags": [w[1:].lower() for w in caption.split() if w.startswith("#") and len(w) > 1],
+        "likes": m.get("like_count"),
+        "kommentare": m.get("comment_count"),
+        "aufrufe": (m.get("play_count") or m.get("view_count")) if typ in {"reel", "video"} else None,
+        "werbung": bool(m.get("is_paid_partnership") or m.get("sponsor_tags")) or _werbung_im_text(caption),
+        "ort": ort,
+        "angeheftet": bool(m.get("timeline_pinned_user_ids")),
+        "alt_text": m.get("accessibility_caption") or "",
+    }
+
+
 def diagnose(ort: str) -> list[str]:
-    """Wenige Testanfragen (je eine pro Weg), um zu sehen, was Instagram für die Sitzung liefert."""
+    """Wenige Testanfragen (höchstens 4), um zu sehen, was Instagram für die Sitzung liefert."""
     from .. import geo
-    L = loader()
+    o = geo.ort_finden(ort)
+    if not o:
+        return [f"Ort {ort} nicht gefunden (OpenStreetMap)."]
     zeilen = []
     gefunden: list[dict] = []
-    for weg in ORTSUCHE_WEGE:
+
+    def schritt(titel, f):
         pacing.warte()
         try:
             with fehlerbehandlung():
-                daten = _ortsuche_anfrage(L, weg, ort)
-            orte = _orte_aus(daten)
-            zeilen.append(f"Ortssuche {weg}: {len(orte)} Orte (Schlüssel: {', '.join(sorted(daten)[:8])})")
-            gefunden = gefunden or orte
+                return f()
         except pacing.Gesperrt:
-            zeilen.append("Instagram drosselt: Test abgebrochen.")
-            return zeilen
+            zeilen.append(f"{titel}: Instagram drosselt, Test abgebrochen.")
+            raise
         except Exception as e:  # noqa: BLE001
-            zeilen.append(f"Ortssuche {weg}: Fehler {type(e).__name__}: {str(e)[:160]}")
-    if gefunden:
-        o = gefunden[0]
-        try:
-            post = naechster(ort_posts(o["id"]))
-            zeilen.append(f"Posts am Ort {o['name']} ({o['id']}): " + ("mindestens einer" if post else "keine"))
-        except pacing.Gesperrt:
-            zeilen.append("Instagram drosselt: Test abgebrochen.")
-            return zeilen
-        except Exception as e:  # noqa: BLE001
-            zeilen.append(f"Posts am Ort: Fehler {type(e).__name__}: {str(e)[:160]}")
-    tag = geo.hashtag_fuer(ort)
+            zeilen.append(f"{titel}: Fehler {type(e).__name__}: {str(e)[:200]}")
+        return None
+
     try:
-        post = naechster(hashtag_posts(tag))
+        for weg in ORTSUCHE_WEGE:
+            daten = schritt(f"Ortssuche {weg}", lambda w=weg: _ortsuche_anfrage(w, ort, o["lat"], o["lon"]))
+            if daten is not None:
+                orte = _orte_aus(daten, o["lat"], o["lon"])
+                zeilen.append(f"Ortssuche {weg}: {len(orte)} Orte (Schlüssel: {', '.join(sorted(daten)[:8])})")
+                gefunden = gefunden or orte
+        if gefunden:
+            erster = gefunden[0]
+            post = schritt(f"Posts am Ort {erster['name']}", lambda: next(ort_posts(erster["id"]), None))
+            zeilen.append(f"Posts am Ort {erster['name']} ({erster['id']}): "
+                          + ("mindestens einer" if post else "keine"))
+        tag = geo.hashtag_fuer(ort)
+        post = schritt(f"Hashtag #{tag}", lambda: next(hashtag_posts(tag), None))
         zeilen.append(f"Hashtag #{tag}: " + ("mindestens ein Post" if post else "keine Posts"))
     except pacing.Gesperrt:
-        zeilen.append("Instagram drosselt: Test abgebrochen.")
-    except Exception as e:  # noqa: BLE001
-        zeilen.append(f"Hashtag #{tag}: Fehler {type(e).__name__}: {str(e)[:160]}")
+        pass
     return zeilen
-
-
-def ort_posts(ort_id: str):
-    L = loader()
-    pacing.warte()
-    with fehlerbehandlung():
-        return L.get_location_posts(ort_id)
-
-
-def hashtag_posts(tag: str):
-    import instaloader
-    L = loader()
-    pacing.warte()
-    with fehlerbehandlung():
-        return instaloader.Hashtag.from_name(L.context, tag).get_posts_resumable()
