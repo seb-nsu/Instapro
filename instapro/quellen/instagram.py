@@ -87,6 +87,15 @@ def angemeldet() -> str | None:
         return None
 
 
+# Instagram drosselt nicht nur mit 429: „feedback_required“ / „spam“ / „Try Again Later“ kommt als 400.
+_DROSSELUNG = ("429", "401", "Please wait", "rate limit", "feedback_required", "Try Again Later",
+               '"spam":true', '"spam": true')
+
+
+def ist_drosselung(text: str) -> bool:
+    return any(s in text for s in _DROSSELUNG)
+
+
 @contextmanager
 def fehlerbehandlung() -> Iterator[None]:
     """Übersetzt Instaloader-Fehler. Drosselung → Sperre und Abbruch."""
@@ -99,7 +108,7 @@ def fehlerbehandlung() -> Iterator[None]:
         raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
     except ex.AbortDownloadException as e:
         text = str(e)
-        if "429" in text or "401" in text or "Please wait" in text:
+        if ist_drosselung(text):
             pacing.sperre(grund=text[:200])
             raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
         raise
@@ -109,7 +118,7 @@ def fehlerbehandlung() -> Iterator[None]:
         raise NichtGefunden(str(e)) from e
     except ex.ConnectionException as e:
         text = str(e)
-        if any(s in text for s in ("429", "401", "Please wait", "rate limit")):
+        if ist_drosselung(text):
             pacing.sperre(grund=text[:200])
             raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
         raise
@@ -303,7 +312,7 @@ def _mobil(path: str, *, params: dict | None = None, data: dict | None = None) -
     text = r.text[:300]
     if r.status_code == 404:
         raise ex.QueryReturnedNotFoundException(f"{path}: 404")
-    if r.status_code in (401, 429) or "Please wait" in text:
+    if r.status_code in (401, 429) or "Please wait" in text or "feedback_required" in text or '"spam":true' in text:
         raise ex.TooManyRequestsException(f"{path}: {r.status_code} {text[:120]}")
     if r.status_code == 400 and ("login_required" in text or "checkpoint" in text or "challenge" in text):
         raise ex.LoginRequiredException(f"{path}: {text[:120]}")
