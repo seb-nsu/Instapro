@@ -78,3 +78,22 @@ def test_sections_blaettern(monkeypatch):
     assert sorted(codes) == ["A", "B", "C", "D"]
     assert gesendet[0][0] == "tags/heilbronn/sections/" and gesendet[1][1]["max_id"] == "m1"
     assert gesendet[1][1]["page"] == 1 and gesendet[1][1]["next_media_ids"] == "[1, 2]"
+
+
+def test_kontosuche_wege(monkeypatch):
+    aufrufe = []
+
+    def anfrage(weg, begriff):
+        aufrufe.append(weg)
+        if weg == "account_serp":
+            raise instagram.NichtGefunden("404")
+        return {"list": [{"user": {"username": "HN.Food", "pk": 3, "full_name": "HN"}}, {"place": {}}]}
+
+    monkeypatch.setattr(instagram, "_kontosuche_anfrage", anfrage)
+    monkeypatch.setattr(pacing, "warte", lambda *a, **k: None)
+    bericht = []
+    konten = instagram.konten_suchen("Heilbronn", protokoll=bericht)
+    assert konten == [{"username": "hn.food", "owner_id": "3", "voller_name": "HN", "privat": False}]
+    assert aufrufe == ["account_serp", "topsearch_flat"]
+    assert db.meta_hole("ig_kontosuche_weg") == "topsearch_flat"
+    assert instagram._konten_aus({"users": [{"user": {"username": "a"}}, {"username": "b"}]})[1]["username"] == "b"

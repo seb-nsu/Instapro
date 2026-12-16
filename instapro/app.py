@@ -302,6 +302,14 @@ with reiter[4]:
                     fl[schl]["art"] = st.radio("Art", ["person", "unternehmen"], horizontal=True, key="f_p", label_visibility="collapsed",
                                                format_func=str.capitalize)
                     st.caption("wirkt auf die geprüften Profile")
+        from instapro.quellen import hiker as _hk
+        _lc = einstellungen.lade()["lokal"]
+        _q = lokal.quelle_waehlen(_lc)
+        st.caption(f"Quelle: **instagrapi** mit dem Zweit-Account (höchstens {_lc['ig_max_anfragen']} Anfragen, "
+                   "mit Pausen; eine Suche dauert deshalb eine Weile)" if _q is not None and _q is not _hk else
+                   f"Quelle: **HikerAPI** (bezahlt, höchstens {_lc['hiker_max_anfragen']} Anfragen pro Suche)"
+                   if _q is _hk else "Quelle: **Websuche und Kontosuche**. Für Posts nach Ort in den Einstellungen "
+                   "instagrapi (Anmeldung nötig) oder HikerAPI wählen.")
         if st.form_submit_button("Suche starten", type="primary"):
             par.update(ort=ort, radius_km=radius, auswahl=auswahl or ["accounts"])
             try:
@@ -459,6 +467,34 @@ with reiter[6]:
             st.success(f"Token gehört zu {github.token_pruefen()}")
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
+
+    st.subheader("Lokal-Finder: Quelle")
+    quellen = {"instagrapi": "instagrapi mit dem Zweit-Account (kostenlos, mit Pausen, Sperrrisiko für den Zweit-Account)",
+               "hikerapi": "HikerAPI (bezahlt, Zweit-Account bleibt unberührt)",
+               "web": "Nur Websuche und Kontosuche (keine Posts nach Ort)"}
+    neu_cfg["lokal"]["quelle"] = st.radio("Quelle für Orte und Hashtags", list(quellen),
+                                          index=list(quellen).index(cfg["lokal"].get("quelle", "instagrapi")),
+                                          format_func=quellen.get)
+    neu_cfg["lokal"]["ig_max_anfragen"] = st.number_input(
+        "Höchstens so viele Instagram-Anfragen pro Suche (instagrapi)", 20, 2000,
+        int(cfg["lokal"]["ig_max_anfragen"]), step=10)
+
+    st.subheader("HikerAPI für den Lokal-Finder (optional, bezahlt)")
+    st.write("Instagram gibt Posts nach Ort oder Hashtag nicht mehr an normale Anmeldungen heraus. Mit einem "
+             "Schlüssel von hikerapi.com holt der Lokal-Finder sie dort (etwa 0,60 bis 1 $ pro 1000 Anfragen, "
+             "Guthaben vorab aufladen). Dein Zweit-Account wird dabei nicht benutzt. Es gehen nur Gemeinden, "
+             "Koordinaten, Orts-IDs und Benutzernamen an den Dienst. Ohne Schlüssel sucht der Lokal-Finder über "
+             "Websuche und Kontosuche.")
+    from instapro.quellen import hiker
+    c = st.columns([3, 1, 1])
+    hk = c[0].text_input("HikerAPI-Schlüssel", type="password",
+                         placeholder="gespeichert" if hiker.aktiv() else "Access Key von hikerapi.com")
+    if c[1].button("Schlüssel speichern"):
+        geheim.setze(hiker.SCHLUESSEL, hk.strip())
+        st.success("Gespeichert." if hk.strip() else "Schlüssel entfernt.")
+    c[2].metric("Anfragen bisher", hiker.anfragen_gesamt())
+    neu_cfg["lokal"]["hiker_max_anfragen"] = st.number_input(
+        "Höchstens so viele HikerAPI-Anfragen pro Suche", 20, 5000, int(cfg["lokal"]["hiker_max_anfragen"]), step=50)
 
     st.subheader("3. Telegram-Eingang (Handy → PC)")
     st.write("Einmalig: In Telegram bei @BotFather `/newbot` anlegen, Token kopieren. Auf GitHub ein **privates** "

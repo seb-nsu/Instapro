@@ -5,8 +5,13 @@ Websuche (Spürnase, site:instagram.com, ohne Login) und der Instagram-Kontosuch
 prüfen (Bio, Follower, Person/Firma, Ort in Name oder Bio) → auf Wunsch die neuesten Posts dieser Accounts.
 Videos werden nur gefunden, nicht geladen.
 
-Instagram gibt Posts nach Ort oder Hashtag seit Ende 2026 nicht mehr heraus (404 auf allen bekannten
-Wegen, Test 16.12.2026). Deshalb führt der Weg über die Accounts.
+Instaloader bekommt für Orte und Hashtags seit Ende 2026 nur 404 (Test 16.12.2026). Quelle (Einstellung
+`lokal.quelle`):
+- „instagrapi“ (Standard): Mobil-App-Schnittstelle mit der Sitzung des Zweit-Accounts, kostenlos, mit Pausen.
+- „hikerapi“: bezahlter Dienst, Zweit-Account bleibt unberührt.
+- „web“: nur Websuche und Kontosuche, dann Profilprüfung.
+Bei instagrapi und HikerAPI: je Gemeinde Instagram-Orte bei den Koordinaten, deren neueste Posts, der
+Gemeinde-Hashtag und die Kontosuche; die Autoren werden Accounts mit Ortsbezug „Post: <Ort>“.
 
 Jeder Filter hat drei Stellungen:
 - aus
@@ -20,7 +25,7 @@ import json
 from datetime import datetime, timedelta, timezone
 
 from .. import db, einstellungen, geo
-from ..quellen import instagram, web
+from ..quellen import hiker, igapi, instagram, web
 from .speicher import ohne_kontaktdaten
 
 FILTER = {
@@ -173,8 +178,23 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
         erledigt.add(schritt)
         db.meta_setze(erledigt_key, json.dumps(sorted(erledigt)))
 
+    quelle = quelle_waehlen(cfg)
+    mit_hiker = quelle is not None
+    if quelle is hiker:
+        hiker.budget_setzen(int(cfg["hiker_max_anfragen"]))
+    elif quelle is igapi:
+        igapi.budget_setzen(int(cfg["ig_max_anfragen"]))
+    if quelle is not None:
+        try:
+            _hiker_sammeln(lauf_id, l, f, cfg, gemeinden, erledigt, fertig, quelle)
+        except (hiker.HikerFehler, igapi.Abbruch) as e:
+            db.log(f"Lokal-Finder Lauf {lauf_id}: {e}", "warnung")
+            db.ausfuehren("UPDATE lokal_laeufe SET fertig = ? WHERE id = ?", (db.jetzt(), lauf_id))
+            db.meta_setze(erledigt_key, "")
+            return f"Abgebrochen: {e} Bisherige Treffer bleiben gespeichert.", True
+
     # 1) Kandidaten sammeln: Websuche (ohne Instagram) und Instagram-Kontosuche (eine Anfrage je Gemeinde)
-    for g in gemeinden:
+    for g in ([] if mit_hiker else gemeinden):
         if f"web:{g['name']}" not in erledigt:
             for vorlage in cfg["web_suchbegriffe"]:
                 for name in web.instagram_profile_suchen(vorlage.format(gemeinde=g["name"])):
@@ -203,17 +223,22 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
             if geprueft >= budget:
                 continue
             try:
-                profil_aktualisieren(k["username"])
-            except instagram.NichtGefunden:
+                profil_aktualisieren(k["username"], quelle.profil if quelle else None)
+            except (instagram.NichtGefunden, hiker.NichtGefunden, igapi.NichtGefunden):
                 fertig(f"profil:{k['username']}")
                 continue
+            except (hiker.HikerFehler, igapi.Abbruch) as e:
+                db.log(f"Lokal-Finder Lauf {lauf_id}: Profilprüfung abgebrochen ({e})", "warnung")
+                break
             geprueft += 1
         a = db.eins("SELECT * FROM lokal_accounts WHERE username = ?", (k["username"],))
         bezug = ortsbezug(a["username"], a["voller_name"] or "", a["bio"] or "", gemeinden, a["stadt"] or "")
         if bezug:
-            db.ausfuehren("UPDATE lokal_konto_treffer SET ortsbezug = ?, gemeinde = ?, km = ? "
-                          "WHERE lauf_id = ? AND username = ?",
-                          (bezug["text"], bezug["gemeinde"], bezug["km"], lauf_id, k["username"]))
+            db.ausfuehren("UPDATE lokal_konto_treffer SET ortsbezug = CASE WHEN ortsbezug LIKE 'Post:%' "
+                          "THEN ortsbezug || ' · ' || ? ELSE ? END, gemeinde = COALESCE(gemeinde, ?), "
+                          "km = MIN(COALESCE(km, ?), ?) WHERE lauf_id = ? AND username = ?",
+                          (bezug["text"], bezug["text"], bezug["gemeinde"], bezug["km"], bezug["km"], lauf_id,
+                           k["username"]))
         if a["privat"] is not None:
             db.ausfuehren("UPDATE lokal_konto_treffer SET privat = ? WHERE lauf_id = ? AND username = ?",
                           (a["privat"], lauf_id, k["username"]))
@@ -221,7 +246,7 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
 
     # 3) Neueste Posts der passenden Accounts (nur wenn Reels/Videos/Posts gewählt)
     gelesen = 0
-    if any(a in AUSWAHL for a in parameter["auswahl"]):
+    if not mit_hiker and any(a in AUSWAHL for a in parameter["auswahl"]):
         n_pro = int(f.get("max_pro_account", {}).get("n", 3)) if f.get("max_pro_account", {}).get("modus") != "aus" \
             else 3
         zaehler: dict[str, int] = {}
@@ -246,13 +271,70 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
     db.meta_setze(erledigt_key, "")
     gesamt = db.eins("SELECT COUNT(*) n, SUM(ortsbezug IS NOT NULL) m FROM lokal_konto_treffer WHERE lauf_id = ?",
                      (lauf_id,))
-    text = (f"{gesamt['n']} Accounts gefunden, {gesamt['m'] or 0} mit Ort in Name oder Bio, "
-            f"{geprueft} Profile geprüft")
+    posts_n = db.eins("SELECT COUNT(*) n FROM lokal_treffer WHERE lauf_id = ?", (lauf_id,))["n"]
+    text = (f"{gesamt['n']} Accounts gefunden, {gesamt['m'] or 0} mit Ortsbezug, {geprueft} Profile geprüft"
+            + (f", {posts_n} Posts" if posts_n else ""))
     if gelesen:
         text += f", {gelesen} Posts gelesen"
     if not gesamt["n"]:
         text = "Keine Accounts gefunden. Einzelheiten im Protokoll (Übersicht) oder mit „instapro test-lokal <Ort>“."
     return text, True
+
+
+def quelle_waehlen(cfg: dict):
+    """instagrapi- oder HikerAPI-Modul für Orte und Hashtags, oder None (nur Websuche und Kontosuche)."""
+    wahl = cfg.get("quelle", "instagrapi")
+    if wahl == "hikerapi" and hiker.aktiv():
+        return hiker
+    if wahl == "instagrapi" and igapi.aktiv():
+        return igapi
+    return None
+
+
+def _hiker_sammeln(lauf_id, l, f, cfg, gemeinden, erledigt, fertig, quelle=hiker) -> None:
+    """Je Gemeinde Orte bei den Koordinaten, deren neueste Posts, Gemeinde-Hashtag, Kontosuche
+    (über instagrapi oder HikerAPI, beide mit derselben Schnittstelle)."""
+    zaehler: dict[str, int] = {}
+    for r in db.abfrage("SELECT p.username, COUNT(*) AS n FROM lokal_treffer t JOIN lokal_posts p "
+                        "ON p.shortcode = t.shortcode WHERE t.lauf_id = ? GROUP BY p.username", (lauf_id,)):
+        zaehler[r["username"]] = r["n"]
+    for g in gemeinden:
+        schluessel = f"lokal_orte:{lauf_id}:{g['name']}"
+        if f"orte:{g['name']}" not in erledigt:
+            orte = [o for o in quelle.orte(g["lat"], g["lon"]) if o.get("lat") is not None
+                    and geo.entfernung_km(g["lat"], g["lon"], o["lat"], o["lng"]) <= 8]
+            db.cache_setze(schluessel, orte[:int(cfg["max_orte_pro_gemeinde"])])
+            fertig(f"orte:{g['name']}")
+        orte = db.cache_hole(schluessel, 30 * db.TAG) or []
+        quellen = [f"ort:{o['id']}" for o in orte] + [f"hashtag:{geo.hashtag_fuer(g['name'])}"]
+        for q in quellen:
+            if q in erledigt:
+                continue
+            art, kennung = q.split(":", 1)
+            ort_info = next((o for o in orte if o["id"] == kennung), None) if art == "ort" else None
+            grenze = int(cfg["max_posts_pro_ort"] if art == "ort" else cfg["max_posts_pro_hashtag"])
+            try:
+                it = quelle.ort_posts(kennung) if art == "ort" else quelle.hashtag_posts(kennung)
+                _quelle_lesen(it, lauf_id, l, g, q, ort_info, f, zaehler, grenze, False,
+                              naechster=lambda i: next(i, None))
+            except (hiker.NichtGefunden, igapi.NichtGefunden):
+                db.log(f"Lokal-Finder: {q} nicht gefunden", "warnung")
+            fertig(q)
+        # Autoren der Posts werden Account-Kandidaten mit Ortsbezug aus dem Post
+        for p in db.abfrage("SELECT p.username, p.owner_id, MIN(p.entfernung_km) km, "
+                            "COALESCE(MAX(p.ort_name), '#' || ?) ort FROM lokal_treffer t "
+                            "JOIN lokal_posts p ON p.shortcode = t.shortcode WHERE t.lauf_id = ? AND p.gemeinde = ? "
+                            "GROUP BY p.username", (geo.hashtag_fuer(g["name"]), lauf_id, g["name"])):
+            if not p["username"]:
+                continue
+            _kandidat(lauf_id, p["username"], {"name": g["name"], "km": p["km"] if p["km"] is not None else g["km"]},
+                      "post", p["owner_id"] or "")
+            db.ausfuehren("UPDATE lokal_konto_treffer SET ortsbezug = ? WHERE lauf_id = ? AND username = ? "
+                          "AND ortsbezug IS NULL", (f"Post: {p['ort']}", lauf_id, p["username"]))
+        if f"konten:{g['name']}" not in erledigt:
+            for k in quelle.konten_suchen(g["name"]):
+                _kandidat(lauf_id, k["username"], g, "kontosuche", k["owner_id"], k["privat"])
+            fertig(f"konten:{g['name']}")
 
 
 def konto_verletzt(konto: dict, f: dict, modus: str) -> list[str]:
@@ -273,11 +355,12 @@ def konto_verletzt(konto: dict, f: dict, modus: str) -> list[str]:
 
 
 def _quelle_lesen(it, lauf_id, l, g, quelle, ort_info, f, zaehler, grenze, nur_accounts,
-                  km_fest: float | None = None) -> int:
+                  km_fest: float | None = None, naechster=None) -> int:
+    naechster = naechster or instagram.naechster
     zu_alt_in_folge = 0
     gelesen = 0
     while gelesen < grenze:
-        post = instagram.naechster(it)
+        post = naechster(it)
         if post is None:
             break
         gelesen += 1
@@ -335,8 +418,8 @@ def _speichere_post(p, lauf_id, g, quelle, ort_info, nachher, nur_accounts) -> N
             (p["username"], p["owner_id"], f"https://www.instagram.com/{p['username']}/", jetzt, jetzt))
 
 
-def profil_aktualisieren(name: str) -> dict:
-    p = instagram.profil(name)
+def profil_aktualisieren(name: str, abruf=None) -> dict:
+    p = (abruf or instagram.profil)(name)
     db.ausfuehren(
         "UPDATE lokal_accounts SET follower=?, kategorie=?, business=?, bio=?, externer_link=?, profil_geladen=?, "
         "voller_name=?, privat=?, stadt=?, owner_id=COALESCE(owner_id, ?) WHERE username=?",
