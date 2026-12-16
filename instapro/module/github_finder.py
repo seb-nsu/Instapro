@@ -9,6 +9,7 @@ Gefundene Repos werden nur gespeichert und angezeigt, nie geklont oder ausgefüh
 """
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass, field
 
@@ -226,7 +227,8 @@ def _profil_mit_cache(name: str) -> dict:
     schluessel = f"profil:{name}"
     if (p := db.cache_hole(schluessel, db.TAG)) is not None:
         return p
-    p = instagram.profil(name)
+    from ..quellen import igapi
+    p = igapi.profil(name) if igapi.aktiv() else instagram.profil(name)
     db.cache_setze(schluessel, p)
     return p
 
@@ -287,12 +289,13 @@ def video_beitrag(ziel: Ziel) -> Ergebnis:
 # -------------------------------------------------------------- Accounts ----
 
 def instagram_account(name: str) -> tuple[Ergebnis, bool]:
-    """Liest einen Account: erst neue Posts, dann das Archiv weiter. Gibt (Ergebnis, fertig) zurück.
+    """Liest einen Account über instagrapi: erst neue Posts, dann das Archiv weiter. Gibt (Ergebnis, fertig) zurück.
 
+    Eine Anfrage holt rund 30 Posts samt Medienlinks; Kommentare kosten je Post eine weitere Anfrage.
     `fertig` ist False, wenn das Archiv noch nicht vollständig gelesen ist; der Auftrag läuft dann
     beim nächsten Mal weiter (Stand in `meta`).
     """
-    import json
+    from ..quellen import igapi
     cfg = _cfg()
     flags = _modus_flags(cfg)
     budget = int(cfg["max_posts_pro_lauf"])
@@ -300,63 +303,100 @@ def instagram_account(name: str) -> tuple[Ergebnis, bool]:
     profil_cache: dict = {}
     db.ausfuehren("INSERT OR IGNORE INTO beobachtet (plattform, name) VALUES ('instagram', ?)", (name,))
     beob = db.eins("SELECT * FROM beobachtet WHERE plattform = 'instagram' AND name = ?", (name,))
-
-    try:
-        profil_cache[name] = _profil_mit_cache(name)
-        _bio_fuer_account(name, profil_cache[name], erg)
-    except instagram.NichtGefunden as e:
-        erg.hinweise.append(f"Account nicht gefunden: {e}")
-        return erg, True
-
-    def bearbeite(p) -> None:
-        nonlocal budget
-        if p.is_video or p.typename == "GraphSidecar":
-            pacing.warte()                      # Video-URLs brauchen eine weitere Anfrage
-        with instagram.fehlerbehandlung():
-            d = instagram.post_zu_dict(p, mit_medien=True)
-        d["kommentar_liste"] = instagram.kommentare_von(p, flags["kommentare"]) if flags["kommentare"] else []
-        r = instagram_beitrag(p.shortcode, post_daten=d, profil_cache=profil_cache)
-        erg.repos += [x for x in r.repos if x not in erg.repos]
-        budget -= 1
-
-    def bekannt(code: str) -> bool:
-        return db.eins("SELECT 1 FROM gesehen WHERE plattform='instagram' AND kennung=?", (code,)) is not None
-
-    # 1) Neue Posts oben: bis 3 bekannte (nicht angeheftete) in Folge
-    if beob and (beob["archiv_fertig"] or db.meta_hole(f"archiv:instagram:{name}")):
-        it, _ = instagram.profil_posts(name)
-        bekannte_in_folge = 0
-        while budget > 0 and bekannte_in_folge < 3:
-            p = instagram.naechster(it)
-            if p is None:
-                break
-            if bekannt(p.shortcode):
-                if not instagram._sicher(lambda: p.is_pinned):
-                    bekannte_in_folge += 1
-                continue
-            bekannte_in_folge = 0
-            bearbeite(p)
-
-    # 2) Archiv weiterlesen
+    schluessel = f"archiv:instagram:{name}"
+    stand = _archiv_stand(schluessel)
     fertig = bool(beob and beob["archiv_fertig"])
-    if not fertig and budget > 0:
-        stand = db.meta_hole(f"archiv:instagram:{name}")
-        it, _ = instagram.profil_posts(name, json.loads(stand) if stand else None)
-        while budget > 0:
-            p = instagram.naechster(it)
-            if p is None:
-                fertig = True
-                break
-            if not bekannt(p.shortcode):
-                bearbeite(p)
-            db.meta_setze(f"archiv:instagram:{name}", json.dumps(it.freeze()._asdict()))
-        if fertig:
-            db.meta_setze(f"archiv:instagram:{name}", "")
-            db.ausfuehren("UPDATE beobachtet SET archiv_fertig = 1 WHERE plattform='instagram' AND name=?", (name,))
+    # Obergrenze an Instagram-Anfragen: Seiten, Kommentare, Profil, etwas Luft
+    igapi.budget_setzen(budget * (2 if flags["kommentare"] else 1) + 10)
+    try:
+        try:
+            profil_cache[name] = _profil_mit_cache(name)
+            _bio_fuer_account(name, profil_cache[name], erg)
+        except instagram.NichtGefunden as e:
+            erg.hinweise.append(f"Account nicht gefunden: {e}")
+            return erg, True
+        uid = profil_cache[name].get("owner_id")
+        if not uid:
+            raise RuntimeError(f"Keine Nutzer-ID für {name} erhalten.")
+        if profil_cache[name].get("privat"):
+            erg.hinweise.append("Account ist privat")
+
+        def bearbeite(d: dict) -> None:
+            nonlocal budget
+            d["kommentar_liste"] = []
+            if flags["kommentare"] and d.get("kommentare") and d.get("media_id"):
+                try:
+                    d["kommentar_liste"] = igapi.kommentare(d["media_id"], name, flags["kommentare"])
+                except (pacing.Gesperrt, pacing.Angehalten, instagram.NichtAngemeldet, igapi.Abbruch):
+                    raise
+                except Exception as e:  # noqa: BLE001 - Kommentare sind Zugabe
+                    db.log(f"Kommentare zu {d['shortcode']} nicht lesbar: {e}", "warnung")
+            r = instagram_beitrag(d["shortcode"], post_daten=d, profil_cache=profil_cache)
+            erg.repos += [x for x in r.repos if x not in erg.repos]
+            budget -= 1
+
+        def bekannt(code: str) -> bool:
+            return db.eins("SELECT 1 FROM gesehen WHERE plattform='instagram' AND kennung=?", (code,)) is not None
+
+        try:
+            # 1) Neue Posts oben: bis 3 bekannte (nicht angeheftete) in Folge
+            if fertig or stand is not None:
+                cursor, bekannte_in_folge = None, 0
+                while budget > 0 and bekannte_in_folge < 3:
+                    posts, cursor = igapi.konto_seite(uid, cursor)
+                    for d in posts:
+                        if budget <= 0 or bekannte_in_folge >= 3:
+                            break
+                        if bekannt(d["shortcode"]):
+                            if not d.get("angeheftet"):
+                                bekannte_in_folge += 1
+                            continue
+                        bekannte_in_folge = 0
+                        bearbeite(d)
+                    if not cursor:
+                        break
+
+            # 2) Archiv weiterlesen (Stand = Cursor der Seite, auf der es weitergeht)
+            if not fertig and budget > 0:
+                cursor = (stand or {}).get("cursor") or None
+                db.meta_setze(schluessel, json.dumps({"weg": "instagrapi", "cursor": cursor or ""}))
+                while budget > 0:
+                    posts, weiter = igapi.konto_seite(uid, cursor)
+                    for d in posts:
+                        if budget <= 0:
+                            break
+                        if not bekannt(d["shortcode"]):
+                            bearbeite(d)
+                    else:
+                        if not weiter:
+                            fertig = True
+                            break
+                        cursor = weiter
+                        db.meta_setze(schluessel, json.dumps({"weg": "instagrapi", "cursor": cursor}))
+        except igapi.Abbruch as e:
+            erg.hinweise.append(str(e))
+    finally:
+        igapi.budget_setzen(10**9)
+    if fertig:
+        db.meta_setze(schluessel, "")
+        db.ausfuehren("UPDATE beobachtet SET archiv_fertig = 1 WHERE plattform='instagram' AND name=?", (name,))
     db.ausfuehren("UPDATE beobachtet SET zuletzt_gelaufen = ? WHERE plattform='instagram' AND name=?",
                   (db.jetzt(), name))
     erg.hinweise.append("Archiv vollständig" if fertig else "Archiv wird beim nächsten Lauf fortgesetzt")
     return erg, fertig
+
+
+def _archiv_stand(schluessel: str) -> dict | None:
+    """Fortsetzungsstand. Ein alter Stand von Instaloader passt nicht: dann beginnt das Archiv von vorn
+    (schon gelesene Posts werden übersprungen)."""
+    roh = db.meta_hole(schluessel)
+    if not roh:
+        return None
+    try:
+        stand = json.loads(roh)
+    except ValueError:
+        return None
+    return stand if isinstance(stand, dict) and stand.get("weg") == "instagrapi" else None
 
 
 def _bio_fuer_account(name: str, profil: dict, erg: Ergebnis) -> None:
