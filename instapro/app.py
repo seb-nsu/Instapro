@@ -1,0 +1,530 @@
+"""Oberfläche (Streamlit, nur auf diesem PC unter http://127.0.0.1:8517)."""
+from __future__ import annotations
+
+import json
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+
+import pandas as pd  # noqa: E402
+import streamlit as st  # noqa: E402
+
+from instapro import db, einstellungen, export, geheim, links, pacing, worker  # noqa: E402
+from instapro.module import lokal, merken  # noqa: E402
+from instapro.module.speicher import FUNDORT_NAMEN  # noqa: E402
+
+st.set_page_config(page_title="Instapro", page_icon="🔎", layout="wide")
+
+REPO_STATUS = {"neu": "neu", "angesehen": "angesehen", "uebernommen": "übernommen", "verworfen": "verworfen"}
+INHALT_STATUS = ["neu", "gelesen", "wichtig", "erledigt"]
+ACCOUNT_STATUS = ["neu", "interessant", "kontaktiert", "uninteressant"]
+STUFEN = {1: "1 sicher (Link)", 2: "2 wahrscheinlich", 3: "3 prüfen", 4: "4 unsicher"}
+
+
+@st.cache_resource
+def hintergrund() -> worker.Worker:
+    w = worker.Worker()
+    w.start()
+    return w
+
+
+W = hintergrund()
+cfg = einstellungen.lade()
+
+
+def speichern(neu: dict) -> None:
+    einstellungen.speichere(neu)
+    st.toast("Gespeichert")
+
+
+def zeit(iso: str | None) -> str:
+    if not iso:
+        return "–"
+    try:
+        return pd.Timestamp(iso).tz_convert("Europe/Berlin").strftime("%d.%m. %H:%M")
+    except Exception:  # noqa: BLE001
+        return iso
+
+
+# ------------------------------------------------------------- Kopfzeile ----
+
+with st.sidebar:
+    st.title("🔎 Instapro")
+    name = cfg["instagram"]["account"]
+    session_da = bool(name) and (einstellungen.DATEN / "session" / f"{name}.json").exists()
+    st.markdown(f"**Instagram:** {'@' + name if session_da else 'nicht angemeldet'}")
+    bis = pacing.gesperrt_bis()
+    if bis:
+        st.warning(f"Instagram pausiert bis {zeit(bis.isoformat())} (Drosselung). Andere Aufträge laufen weiter.")
+    s = worker.status()["auftraege"]
+    st.markdown(f"**Warteschlange:** {s.get('wartend', 0)} wartend · {s.get('laeuft', 0)} läuft · "
+                f"{s.get('fehler', 0)} Fehler")
+    if W.aktuell:
+        st.caption(f"Arbeitet an: {W.aktuell['eingabe'][:60]}")
+    if W.pause.is_set():
+        st.error("Worker angehalten")
+        if st.button("▶ Fortsetzen"):
+            W.pause.clear()
+            st.rerun()
+    elif st.button("⏸ Anhalten"):
+        W.pause.set()
+        st.rerun()
+    if st.button("🔄 Aktualisieren"):
+        st.rerun()
+
+reiter = st.tabs(["Übersicht", "Links einfügen", "Repos", "Gemerkt", "Lokal-Finder", "Accounts", "Einstellungen"])
+
+# ------------------------------------------------------------- Übersicht ----
+
+with reiter[0]:
+    c = st.columns(5)
+    c[0].metric("Repos neu", db.eins("SELECT COUNT(*) n FROM repos WHERE status='neu' AND existiert=1")["n"])
+    c[1].metric("Repos gesamt", db.eins("SELECT COUNT(*) n FROM repos WHERE existiert=1")["n"])
+    c[2].metric("Gemerkt", db.eins("SELECT COUNT(*) n FROM inhalte")["n"])
+    c[3].metric("Lokale Accounts", db.eins("SELECT COUNT(*) n FROM lokal_accounts")["n"])
+    c[4].metric("Aufträge offen", s.get("wartend", 0) + s.get("laeuft", 0))
+    st.caption(f"Eingang zuletzt abgerufen: {zeit(db.meta_hole('eingang_zuletzt'))} · "
+               f"Beobachtete Accounts zuletzt: {zeit(db.meta_hole('beobachtet_zuletzt'))}")
+    if cfg["eingang"]["repo"] and st.button("Eingang jetzt abrufen"):
+        try:
+            st.success(f"{worker.eingang_abholen()} neue Links")
+        except Exception as e:  # noqa: BLE001
+            st.error(str(e))
+    st.subheader("Neueste Repos")
+    neueste = db.abfrage("SELECT anzeige, url, beschreibung, sterne, erstmals FROM repos WHERE existiert=1 "
+                         "ORDER BY erstmals DESC LIMIT 10")
+    if neueste:
+        st.dataframe(pd.DataFrame(neueste), hide_index=True, width="stretch",
+                     column_config={"url": st.column_config.LinkColumn("Link")})
+    with st.expander("Protokoll"):
+        st.dataframe(pd.DataFrame(db.abfrage("SELECT zeit, stufe, text FROM protokoll ORDER BY id DESC LIMIT 200")),
+                     hide_index=True, width="stretch")
+
+# --------------------------------------------------------- Links einfügen ----
+
+with reiter[1]:
+    st.write("Post-, Reel-, Video- oder Account-Links (Instagram, TikTok, YouTube), GitHub-Links oder beliebige "
+             "Webseiten. Ein Link pro Zeile oder einfach ganzer Text; `@name` steht für einen Instagram-Account.")
+    text = st.text_area("Links", height=160, placeholder="https://www.instagram.com/gittrend.io/\n"
+                                                         "https://www.instagram.com/reel/…")
+    datei = st.file_uploader("oder Textdatei", type=["txt", "csv", "md"])
+    beobachten = st.checkbox("Accounts dauerhaft beobachten (täglich nach neuen Posts schauen)", value=True)
+    if st.button("Einreihen", type="primary"):
+        inhalt = text + "\n" + (datei.read().decode("utf-8", "replace") if datei else "")
+        n = worker.links_einreihen(inhalt)
+        if not beobachten:
+            for u in links.eingaben_aus_text(inhalt):
+                z = links.erkenne(u)
+                if z and z.art == "account":
+                    db.ausfuehren("INSERT OR IGNORE INTO beobachtet (plattform, name, aktiv) VALUES (?, ?, 0)",
+                                  (z.plattform, z.kennung))
+        st.success(f"{n} Aufträge angelegt")
+
+    st.subheader("Warteschlange")
+    auftr = db.abfrage("SELECT id, art, eingabe, quelle, status, versuche, fehler, ergebnis, aktualisiert "
+                       "FROM auftraege ORDER BY CASE status WHEN 'laeuft' THEN 0 WHEN 'wartend' THEN 1 "
+                       "WHEN 'fehler' THEN 2 ELSE 3 END, aktualisiert DESC LIMIT 300")
+    if auftr:
+        df = pd.DataFrame(auftr)
+        df["aktualisiert"] = df["aktualisiert"].map(zeit)
+        st.dataframe(df, hide_index=True, width="stretch",
+                     column_config={"eingabe": st.column_config.LinkColumn("Eingabe")})
+    k = st.columns(3)
+    if k[0].button("Fehlgeschlagene erneut versuchen"):
+        db.ausfuehren("UPDATE auftraege SET status='wartend', versuche=0 WHERE status='fehler'")
+        st.rerun()
+    if k[1].button("Erledigte ausblenden"):
+        db.ausfuehren("DELETE FROM auftraege WHERE status='fertig' AND issue_nr IS NULL")
+        st.rerun()
+    loesch = k[2].number_input("Auftrag Nr. löschen", min_value=0, step=1, value=0)
+    if loesch and k[2].button("Löschen"):
+        db.ausfuehren("DELETE FROM auftraege WHERE id = ? AND status != 'laeuft'", (int(loesch),))
+        st.rerun()
+
+# ------------------------------------------------------------------ Repos ----
+
+with reiter[2]:
+    from instapro import landkarte
+    f = st.columns([2, 2, 2, 2])
+    such = f[0].text_input("Suche", key="repo_such")
+    stati = f[1].multiselect("Status", list(REPO_STATUS), default=["neu", "angesehen"],
+                             format_func=REPO_STATUS.get)
+    max_stufe = f[2].select_slider("Höchstens Stufe", options=[1, 2, 3, 4], value=3, format_func=STUFEN.get)
+    account = f[3].text_input("Nur von Account")
+    zeilen = db.abfrage(
+        "SELECT r.*, MIN(f.stufe) AS stufe, GROUP_CONCAT(DISTINCT f.fundort) AS fundorte, "
+        "GROUP_CONCAT(DISTINCT f.autor) AS accounts, COUNT(DISTINCT f.inhalt_url) AS beitraege "
+        "FROM repos r JOIN fundstellen f ON f.repo = r.full_name WHERE r.existiert IS NOT 0 "
+        "GROUP BY r.full_name ORDER BY r.erstmals DESC")
+    bestand = landkarte.bestand() if zeilen else {}
+    gefiltert = []
+    for r in zeilen:
+        if stati and r["status"] not in stati or r["stufe"] > max_stufe:
+            continue
+        if account and account.lower().lstrip("@") not in (r["accounts"] or "").lower():
+            continue
+        if such and such.lower() not in f"{r['full_name']} {r['beschreibung']} {r['topics']}".lower():
+            continue
+        gefiltert.append({
+            "wählen": False, "repo": r["url"] or f"https://github.com/{r['full_name']}",
+            "beschreibung": r["beschreibung"], "sterne": r["sterne"], "sprache": r["sprache"],
+            "lizenz": r["lizenz"], "push": (r["letzter_push"] or "")[:10],
+            "stufe": STUFEN.get(r["stufe"]), "fundorte": ", ".join(FUNDORT_NAMEN.get(x, x)
+                                                                   for x in (r["fundorte"] or "").split(",")),
+            "accounts": r["accounts"], "landkarte": bestand.get(r["full_name"], ""),
+            "status": r["status"], "extern": bool(r["fuer_extern"]), "_name": r["full_name"],
+            "archiviert": "ja" if r["archiviert"] else "",
+        })
+    st.caption(f"{len(gefiltert)} von {len(zeilen)} Repos. Stufe 3 und 4 bitte prüfen (aus Bild-/Tontext). "
+               "„übernommen“ setzt einen GitHub-Stern; die Projektlandkarte holt ihre Sterne täglich in den Eingang.")
+    if gefiltert:
+        df = pd.DataFrame(gefiltert)
+        bearbeitet = st.data_editor(
+            df.drop(columns=["_name"]), hide_index=True, width="stretch", key="repos_editor",
+            disabled=[c for c in df.columns if c not in {"wählen", "status", "extern"}],
+            column_config={
+                "repo": st.column_config.LinkColumn("Repo", display_text=r"https://github\.com/(.*)"),
+                "status": st.column_config.SelectboxColumn("Status", options=list(REPO_STATUS)),
+                "extern": st.column_config.CheckboxColumn("für extern.json"),
+                "sterne": st.column_config.NumberColumn("★"),
+            })
+        k = st.columns(4)
+        if k[0].button("Änderungen speichern", type="primary"):
+            for (_, alt), (_, neu_) in zip(df.iterrows(), bearbeitet.iterrows()):
+                if alt["status"] != neu_["status"]:
+                    if neu_["status"] == "uebernommen":
+                        merken.uebernehmen(alt["_name"])
+                    else:
+                        db.ausfuehren("UPDATE repos SET status=? WHERE full_name=?", (neu_["status"], alt["_name"]))
+                if alt["extern"] != neu_["extern"]:
+                    db.ausfuehren("UPDATE repos SET fuer_extern=? WHERE full_name=?",
+                                  (int(neu_["extern"]), alt["_name"]))
+            st.rerun()
+        gewaehlt = [df.iloc[i]["_name"] for i, v in enumerate(bearbeitet["wählen"]) if v]
+        if k[1].button(f"⭐ Stern setzen ({len(gewaehlt)})", disabled=not gewaehlt):
+            from instapro.quellen import github
+            for n in gewaehlt:
+                try:
+                    github.stern(n)
+                except github.GitHubFehler as e:
+                    st.error(str(e))
+                    break
+            else:
+                st.success("Sterne gesetzt")
+        if k[2].button(f"Als angesehen markieren ({len(gewaehlt)})", disabled=not gewaehlt):
+            for n in gewaehlt:
+                db.ausfuehren("UPDATE repos SET status='angesehen' WHERE full_name=? AND status='neu'", (n,))
+            st.rerun()
+        k[3].download_button("CSV", export.csv_text([{k2: v for k2, v in g.items() if not k2.startswith("_")}
+                                                     for g in gefiltert]), "repos.csv", "text/csv")
+        detail = st.selectbox("Fundstellen zu", [""] + [g["_name"] for g in gefiltert])
+        if detail:
+            fs = db.abfrage("SELECT inhalt_url, plattform, autor, fundort, stufe, zeit_s, textauszug FROM fundstellen "
+                            "WHERE repo = ? ORDER BY stufe", (detail,))
+            for x in fs:
+                x["fundort"] = FUNDORT_NAMEN.get(x["fundort"], x["fundort"])
+                x["zeit_s"] = f"{x['zeit_s']:.0f} s" if x["zeit_s"] is not None else ""
+            st.dataframe(pd.DataFrame(fs), hide_index=True, width="stretch",
+                         column_config={"inhalt_url": st.column_config.LinkColumn("Beitrag")})
+    with st.expander("Für extern.json markiert"):
+        befehle = export.extern_befehle()
+        st.code(befehle or "(nichts markiert)", language="powershell")
+
+# ---------------------------------------------------------------- Gemerkt ----
+
+with reiter[3]:
+    f = st.columns([3, 1, 1])
+    q = f[0].text_input("Volltextsuche (Beschreibung, Text im Video, Gesprochenes, Webseiten, Notizen)")
+    st_filter = f[1].selectbox("Status", ["alle"] + INHALT_STATUS)
+    pf = f[2].selectbox("Plattform", ["alle", "instagram", "tiktok", "youtube", "github", "web"])
+    treffer = merken.suche(q, status=None if st_filter == "alle" else st_filter,
+                           plattform=None if pf == "alle" else pf)
+    st.caption(f"{len(treffer)} Treffer")
+    for i in treffer:
+        titel = i["titel"] or (i["caption"] or "")[:80] or i["url"]
+        with st.expander(f"{'⭐ ' if i['status'] == 'wichtig' else ''}{titel}  ·  {i['plattform']} · "
+                         f"{i['autor'] or ''} · {zeit(i['erstellt'])}"):
+            st.markdown(f"[{i['url']}]({i['url']})")
+            if i.get("treffer"):
+                st.caption(i["treffer"])
+            c = st.columns([1, 3, 1])
+            neu_status = c[0].selectbox("Status", INHALT_STATUS, key=f"st{i['id']}",
+                                        index=INHALT_STATUS.index(i["status"]) if i["status"] in INHALT_STATUS else 0)
+            notiz = c[1].text_area("Notiz", i["notiz"] or "", key=f"no{i['id']}", height=68)
+            if c[2].button("Speichern", key=f"sp{i['id']}"):
+                merken.setze(i["id"], status=neu_status, notiz=notiz)
+                st.rerun()
+            if c[2].button("Löschen", key=f"lo{i['id']}"):
+                db.ausfuehren("DELETE FROM inhalte WHERE id = ?", (i["id"],))
+                st.rerun()
+            st.code(merken.volltext(i)[:20000], language=None, wrap_lines=True)
+
+# ----------------------------------------------------------- Lokal-Finder ----
+
+with reiter[4]:
+    with st.form("lokal"):
+        c = st.columns([3, 1, 3])
+        ort = c[0].text_input("Ort", value=db.meta_hole("lokal_letzter_ort", "Heilbronn"))
+        radius = c[1].selectbox("Umkreis (km)", [10, 20, 30, 40, 50, 60], index=1)
+        auswahl = c[2].multiselect("Suchen nach", ["reels", "videos", "posts", "accounts"],
+                                   default=["reels", "videos", "posts", "accounts"])
+        st.caption("Jeder Filter: **aus**, **vorher** (wirkt schon beim Suchen, spart Anfragen) oder "
+                   "**nachher** (alles wird gespeichert, nur die Anzeige filtert).")
+        par = lokal.standard_parameter()
+        fl = par["filter"]
+        spalten = st.columns(4)
+        for n, (schl, info) in enumerate(lokal.FILTER.items()):
+            with spalten[n % 4]:
+                fl[schl]["modus"] = st.radio(info["titel"], ["aus", "vorher", "nachher"], horizontal=True,
+                                             key=f"fm_{schl}")
+                if schl == "zeitraum":
+                    fl[schl]["tage"] = st.selectbox("Tage", [7, 30, 90], index=1, key="f_tage")
+                elif schl == "typ":
+                    fl[schl]["typen"] = st.multiselect("Typen", ["reel", "video", "bild", "karussell"],
+                                                       default=["reel", "video", "bild", "karussell"], key="f_typ")
+                elif schl == "max_pro_account":
+                    fl[schl]["n"] = st.number_input("N", 1, 50, 3, key="f_n")
+                elif schl == "reichweite":
+                    fl[schl]["min_likes"] = st.number_input("mind. Likes", 0, 100000, 0, key="f_l")
+                    fl[schl]["min_aufrufe"] = st.number_input("mind. Aufrufe (Videos)", 0, 10000000, 0, key="f_a")
+                elif schl == "stichworte":
+                    fl[schl]["enthaelt"] = st.text_input("muss enthalten (Komma)", key="f_m").split(",")
+                    fl[schl]["ohne"] = st.text_input("darf nicht enthalten (Komma)", key="f_o").split(",")
+                elif schl == "werbung":
+                    fl[schl]["zeigen"] = st.radio("Werbung zeigen", ["ohne", "nur"], horizontal=True, key="f_w", label_visibility="collapsed",
+                                                  format_func={"ohne": "ohne Werbung", "nur": "nur Werbung"}.get)
+                elif schl == "ring":
+                    fl[schl]["von_km"], fl[schl]["bis_km"] = st.slider("km", 0, 60, (0, 60), key="f_r")
+                elif schl == "person":
+                    fl[schl]["art"] = st.radio("Art", ["person", "unternehmen"], horizontal=True, key="f_p", label_visibility="collapsed",
+                                               format_func=str.capitalize)
+                    st.caption("braucht eine Profilabfrage pro Account, läuft immer zuletzt")
+        if st.form_submit_button("Suche starten", type="primary"):
+            par.update(ort=ort, radius_km=radius, auswahl=auswahl or ["accounts"])
+            try:
+                lid = worker.lokal_starten(par)
+                db.meta_setze("lokal_letzter_ort", ort)
+                db.meta_setze("lokal_lauf_anzeige", str(lid))
+                st.success(f"Suche {lid} eingereiht. Ergebnisse erscheinen unten nach und nach.")
+            except Exception as e:  # noqa: BLE001
+                st.error(str(e))
+
+    laeufe = db.abfrage("SELECT * FROM lokal_laeufe ORDER BY id DESC LIMIT 30")
+    if laeufe:
+        namen = {l["id"]: f"#{l['id']} {l['ort']} {l['radius_km']} km · {zeit(l['erstellt'])}"
+                         f"{'' if l['fertig'] else ' (läuft)'}" for l in laeufe}
+        vorwahl = int(db.meta_hole("lokal_lauf_anzeige", str(laeufe[0]["id"])) or laeufe[0]["id"])
+        ids = list(namen)
+        lid = st.selectbox("Letzte Suchen", ids, index=ids.index(vorwahl) if vorwahl in ids else 0,
+                           format_func=namen.get)
+        lauf = next(l for l in laeufe if l["id"] == lid)
+        par = json.loads(lauf["parameter"])
+        alle_zeigen = st.toggle("Auch Ausgefilterte zeigen", value=False)
+        posts = db.abfrage("SELECT p.* FROM lokal_treffer t JOIN lokal_posts p ON p.shortcode = t.shortcode "
+                           "WHERE t.lauf_id = ? ORDER BY p.entfernung_km, p.datum DESC", (lid,))
+        konten = {a["username"]: a for a in db.abfrage(
+            "SELECT * FROM lokal_accounts WHERE username IN (SELECT p.username FROM lokal_treffer t "
+            "JOIN lokal_posts p ON p.shortcode = t.shortcode WHERE t.lauf_id = ?)", (lid,))}
+        sicht = [p for p in posts if alle_zeigen or lokal.sichtbar(p, par, konten.get(p["username"]))]
+        gemeinden = json.loads(lauf["gemeinden"])
+        st.caption(f"{len(gemeinden)} Gemeinden · {len(posts)} Posts gefunden · {len(sicht)} angezeigt · "
+                   f"🆕 = seit dem letzten Mal neu")
+        if "accounts" in par["auswahl"]:
+            st.subheader("Accounts")
+            akk = {}
+            for p in sicht:
+                a = konten.get(p["username"], {})
+                x = akk.setdefault(p["username"], {
+                    "neu": "🆕" if a.get("zuerst_gesehen", "") >= lauf["erstellt"] else "",
+                    "account": a.get("profil_url") or f"https://www.instagram.com/{p['username']}/",
+                    "posts": 0, "km": p["entfernung_km"], "gemeinde": p["gemeinde"],
+                    "follower": a.get("follower"), "art": "" if a.get("business") is None else
+                    ("Unternehmen" if a["business"] else "Person"), "kategorie": a.get("kategorie"),
+                    "status": a.get("status", "neu"), "notiz": a.get("notiz") or "", "_name": p["username"]})
+                x["posts"] += 1
+                x["km"] = min(x["km"], p["entfernung_km"] or 999)
+            if akk:
+                df = pd.DataFrame(sorted(akk.values(), key=lambda x: (-x["posts"], x["km"])))
+                bearb = st.data_editor(
+                    df.drop(columns=["_name"]), hide_index=True, width="stretch", key=f"akk{lid}",
+                    disabled=[c for c in df.columns if c not in {"status", "notiz"}],
+                    column_config={"account": st.column_config.LinkColumn("Account",
+                                                                          display_text=r"instagram\.com/([^/]+)"),
+                                   "status": st.column_config.SelectboxColumn("Status", options=ACCOUNT_STATUS)})
+                k = st.columns(3)
+                if k[0].button("Status und Notizen speichern"):
+                    for (_, alt), (_, neu_) in zip(df.iterrows(), bearb.iterrows()):
+                        if alt["status"] != neu_["status"] or alt["notiz"] != neu_["notiz"]:
+                            lokal.setze_account(alt["_name"], status=neu_["status"], notiz=neu_["notiz"] or None)
+                    st.rerun()
+                k[1].download_button("Accounts als CSV", export.csv_text(
+                    [{k2: v for k2, v in r.items() if not k2.startswith("_")} for r in akk.values()]),
+                    f"accounts-{lauf['ort']}.csv", "text/csv")
+        typen = [a for a in par["auswahl"] if a in lokal.AUSWAHL]
+        if typen:
+            st.subheader("Posts, Reels und Videos")
+            df = pd.DataFrame([{
+                "neu": "🆕" if p["lauf_id"] == lid else "", "beitrag": p["url"], "typ": p["typ"],
+                "account": p["username"], "datum": (p["datum"] or "")[:10], "likes": p["likes"],
+                "aufrufe": p["aufrufe"], "km": p["entfernung_km"], "bezug": p["entfernung_bezug"],
+                "gemeinde": p["gemeinde"], "ort": p["ort_name"], "werbung": "ja" if p["werbung"] else "",
+                "gefiltert": p["gefiltert"] or "", "text": (p["caption"] or "")[:200]} for p in sicht])
+            if not df.empty:
+                st.dataframe(df, hide_index=True, width="stretch",
+                             column_config={"beitrag": st.column_config.LinkColumn("Beitrag")})
+                st.download_button("Posts als CSV", export.csv_text(df.to_dict("records")),
+                                   f"posts-{lauf['ort']}.csv", "text/csv")
+
+# --------------------------------------------------------------- Accounts ----
+
+with reiter[5]:
+    st.write("Beobachtete Accounts werden täglich auf neue Posts geprüft. Beim ersten Mal liest Instapro das ganze "
+             "Archiv, in Etappen (Einstellung „Posts pro Lauf“), und macht beim nächsten Mal dort weiter.")
+    b = db.abfrage("SELECT * FROM beobachtet ORDER BY plattform, name")
+    if b:
+        df = pd.DataFrame([{"aktiv": bool(x["aktiv"]), "plattform": x["plattform"], "name": x["name"],
+                            "archiv": "vollständig" if x["archiv_fertig"] else "in Arbeit",
+                            "zuletzt": zeit(x["zuletzt_gelaufen"]), "_id": x["id"]} for x in b])
+        bearb = st.data_editor(df.drop(columns=["_id"]), hide_index=True, width="stretch",
+                               disabled=["plattform", "name", "archiv", "zuletzt"], key="beob")
+        if st.button("Speichern", key="beob_sp"):
+            for (_, alt), (_, neu_) in zip(df.iterrows(), bearb.iterrows()):
+                if alt["aktiv"] != neu_["aktiv"]:
+                    db.ausfuehren("UPDATE beobachtet SET aktiv=? WHERE id=?", (int(neu_["aktiv"]), int(alt["_id"])))
+            st.rerun()
+        if st.button("Alle aktiven jetzt prüfen"):
+            st.success(f"{worker.beobachtete_einreihen()} Aufträge angelegt")
+    else:
+        st.info("Noch keine. Account-Links unter „Links einfügen“ eintragen.")
+
+# ----------------------------------------------------------- Einstellungen ----
+
+with reiter[6]:
+    neu_cfg = json.loads(json.dumps(cfg))
+    st.subheader("1. Instagram (Zweit-Account)")
+    st.write("Anmeldung im Browserfenster. Instapro speichert nur die Session, nie das Passwort. "
+             "Bitte nie den Hauptaccount verwenden.")
+    c = st.columns([2, 1, 1, 1])
+    ig = c[0].text_input("Benutzername des Zweit-Accounts", cfg["instagram"]["account"])
+    if c[1].button("Im Browser anmelden"):
+        from instapro.login import anmelden
+        with st.spinner("Browserfenster ist offen. Bitte dort anmelden (höchstens 5 Minuten) …"):
+            try:
+                st.success(f"Angemeldet als @{anmelden(ig)}")
+                W.pause.clear()
+            except Exception as e:  # noqa: BLE001
+                st.error(str(e))
+    if c[2].button("Abmelden"):
+        from instapro.quellen import instagram as ig_q
+        ig_q.abmelden(cfg["instagram"]["account"])
+        st.rerun()
+    if pacing.gesperrt_bis() and c[3].button("Pause aufheben"):
+        pacing.entsperre()
+        st.rerun()
+
+    st.subheader("2. GitHub")
+    st.write("Fein-granulares Token (github.com → Settings → Developer settings → Fine-grained tokens). "
+             "Repository-Zugriff: `instatool-eingang` (Contents, Issues, Secrets, Workflows, Actions: "
+             "Lesen und Schreiben) und `Projektlandkarte` (Contents: Lesen). Konto-Rechte: Starring (Lesen und "
+             "Schreiben). Wird in der Windows-Anmeldeinformationsverwaltung gespeichert.")
+    c = st.columns([3, 1])
+    tok = c[0].text_input("GitHub-Token", type="password",
+                          placeholder="gespeichert" if geheim.hole("github_token") else "github_pat_…")
+    if c[1].button("Speichern und prüfen"):
+        from instapro.quellen import github
+        if tok:
+            geheim.setze("github_token", tok.strip())
+        try:
+            st.success(f"Token gehört zu {github.token_pruefen()}")
+        except Exception as e:  # noqa: BLE001
+            st.error(str(e))
+
+    st.subheader("3. Telegram-Eingang (Handy → PC)")
+    st.write("Einmalig: In Telegram bei @BotFather `/newbot` anlegen, Token kopieren. Auf GitHub ein **privates** "
+             "Repo `instatool-eingang` anlegen. Dann dem neuen Bot eine beliebige Nachricht schicken und hier "
+             "einrichten. Das Bot-Token wird nur verschlüsselt als Secret im Eingangs-Repo gespeichert, "
+             "nicht auf dem PC. Der Bot antwortet nie.")
+    neu_cfg["eingang"]["repo"] = st.text_input("Eingangs-Repo", cfg["eingang"]["repo"] or "seb-nsu/instatool-eingang")
+    c = st.columns([3, 1])
+    bot = c[0].text_input("Bot-Token (nur für die Einrichtung)", type="password")
+    if c[1].button("Chat-ID suchen") and bot:
+        from instapro import eingang_einrichten
+        try:
+            st.session_state["chats"] = eingang_einrichten.chat_id_finden(bot)
+            if not st.session_state["chats"]:
+                st.warning("Keine Nachricht gefunden. Schick dem Bot erst eine Nachricht.")
+        except Exception as e:  # noqa: BLE001
+            st.error(str(e))
+    chats = st.session_state.get("chats", [])
+    chat = st.selectbox("Dein Chat", chats, format_func=lambda x: f"{x['name']} ({x['id']})") if chats else None
+    if chat and bot and st.button("Eingang einrichten", type="primary"):
+        from instapro import eingang_einrichten
+        speichern(neu_cfg)
+        try:
+            for schritt in eingang_einrichten.einrichten(neu_cfg["eingang"]["repo"], bot, str(chat["id"])):
+                st.write("✓ " + schritt)
+        except Exception as e:  # noqa: BLE001
+            st.error(str(e))
+    neu_cfg["eingang"]["abruf_minuten"] = st.number_input("PC schaut alle … Minuten in den Eingang", 10, 1440,
+                                                          int(cfg["eingang"]["abruf_minuten"]))
+
+    st.subheader("GitHub-Finder")
+    g = neu_cfg["github_finder"]
+    c = st.columns(3)
+    g["modus"] = c[0].radio("Analyse", ["schnell", "standard", "vollstaendig"],
+                            index=["schnell", "standard", "vollstaendig"].index(g["modus"]),
+                            format_func={"schnell": "schnell (nur Text)", "standard": "standard (+ Bild, Video, Ton)",
+                                         "vollstaendig": "vollständig (+ Webseiten)"}.get)
+    g["max_posts_pro_lauf"] = c[1].number_input("Posts pro Lauf und Account", 5, 1000, int(g["max_posts_pro_lauf"]))
+    g["kommentare"] = c[1].number_input("Kommentare pro Post", 0, 50, int(g["kommentare"]))
+    g["ocr"] = c[2].toggle("Text in Bild und Video (OCR)", g["ocr"])
+    g["audio"] = c[2].toggle("Gesprochenes (Whisper)", g["audio"])
+    g["whisper_modell"] = c[2].selectbox("Whisper-Modell", ["base", "small", "medium"],
+                                         index=["base", "small", "medium"].index(g["whisper_modell"]))
+    g["frame_abstand_s"] = c[0].slider("Bild aus dem Video alle … Sekunden", 0.5, 5.0, float(g["frame_abstand_s"]))
+    g["max_video_mb"] = c[1].number_input("Höchstens MB pro Video", 10, 2000, int(g["max_video_mb"]))
+
+    st.subheader("Pausen und Lokal-Finder")
+    c = st.columns(4)
+    neu_cfg["pausen"]["min"] = c[0].number_input("Pause min (s)", 1.0, 60.0, float(cfg["pausen"]["min"]))
+    neu_cfg["pausen"]["max"] = c[1].number_input("Pause max (s)", 2.0, 120.0, float(cfg["pausen"]["max"]))
+    neu_cfg["pausen"]["nach_drosselung_min"] = c[2].number_input("Pause nach Drosselung (min)", 10, 1440,
+                                                                 int(cfg["pausen"]["nach_drosselung_min"]))
+    lk = neu_cfg["lokal"]
+    lk["gemeindearten"] = c[3].multiselect("Gemeinden", ["city", "town", "village"], lk["gemeindearten"],
+                                           format_func={"city": "Städte", "town": "Kleinstädte",
+                                                        "village": "Dörfer (viele Anfragen)"}.get)
+    lk["max_posts_pro_ort"] = c[0].number_input("Posts pro Instagram-Ort", 5, 200, int(lk["max_posts_pro_ort"]))
+    lk["max_posts_pro_hashtag"] = c[1].number_input("Posts pro Hashtag", 5, 200, int(lk["max_posts_pro_hashtag"]))
+    lk["max_orte_pro_gemeinde"] = c[2].number_input("Instagram-Orte pro Gemeinde", 0, 10,
+                                                    int(lk["max_orte_pro_gemeinde"]))
+
+    st.subheader("Projektlandkarte")
+    lm = neu_cfg["landkarte"]
+    lm["pfad"] = st.text_input("Lokaler Ordner der Projektlandkarte (optional, sonst über GitHub)", lm["pfad"])
+    lm["stern_bei_uebernehmen"] = st.toggle("„übernommen“ setzt einen GitHub-Stern (Landkarte holt Sterne täglich)",
+                                            lm["stern_bei_uebernehmen"])
+    lm["direkt_geteilte_sternen"] = st.toggle("Direkt geteilte GitHub-Links gleich übernehmen",
+                                              lm["direkt_geteilte_sternen"])
+    if st.button("Abgleich mit der Landkarte neu laden"):
+        from instapro import landkarte
+        st.success(f"{len(landkarte.bestand(neu_laden=True))} Repos in der Landkarte bekannt")
+
+    st.subheader("Datenschutz")
+    neu_cfg["datenschutz"]["loeschen_nach_tagen"] = st.number_input(
+        "Lokal-Finder-Daten ohne Status/Notiz löschen nach … Tagen", 7, 3650,
+        int(cfg["datenschutz"]["loeschen_nach_tagen"]))
+    c = st.columns(3)
+    sicher = c[0].checkbox("Ja, wirklich löschen")
+    if c[1].button("Alle Lokal-Finder-Daten löschen", disabled=not sicher):
+        lokal.alles_loeschen()
+        st.success("Gelöscht")
+    if c[2].button("Alle gemerkten Inhalte löschen", disabled=not sicher):
+        db.ausfuehren("DELETE FROM inhalte")
+        st.success("Gelöscht")
+
+    if st.button("Einstellungen speichern", type="primary"):
+        speichern(neu_cfg)
+        st.rerun()
+    st.caption(f"Daten: {einstellungen.DATEN} (Datenbank, Session, Sicherungen; nicht im Git-Repo)")
