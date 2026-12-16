@@ -29,7 +29,8 @@ STANDARD: dict = {
         "max_posts_pro_hashtag": 20,
         "max_orte_pro_gemeinde": 3,
         "web_suchbegriffe": ["{gemeinde}", "{gemeinde} influencer", "{gemeinde} blogger"],
-        "max_profile_pro_lauf": 80,          # jede Profilprüfung ist eine Instagram-Anfrage
+        "max_profile_pro_lauf": 80,          # jede Profilprüfung ist eine Anfrage
+        "hiker_max_anfragen": 400,           # Obergrenze bezahlter HikerAPI-Anfragen je Lauf (≈ 0,25 $)
     },
     "datenschutz": {"loeschen_nach_tagen": 365},
     "landkarte": {

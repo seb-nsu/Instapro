@@ -302,6 +302,11 @@ with reiter[4]:
                     fl[schl]["art"] = st.radio("Art", ["person", "unternehmen"], horizontal=True, key="f_p", label_visibility="collapsed",
                                                format_func=str.capitalize)
                     st.caption("wirkt auf die geprüften Profile")
+        from instapro.quellen import hiker as _hk
+        st.caption("Quelle: **HikerAPI** (Orte, Hashtags, Kontosuche; bezahlt, höchstens "
+                   f"{einstellungen.lade()['lokal']['hiker_max_anfragen']} Anfragen pro Suche)" if _hk.aktiv() else
+                   "Quelle: **Websuche und Kontosuche** (kostenlos). Mit einem HikerAPI-Schlüssel (Einstellungen) "
+                   "findet der Lokal-Finder auch Posts nach Ort und Hashtag.")
         if st.form_submit_button("Suche starten", type="primary"):
             par.update(ort=ort, radius_km=radius, auswahl=auswahl or ["accounts"])
             try:
@@ -459,6 +464,23 @@ with reiter[6]:
             st.success(f"Token gehört zu {github.token_pruefen()}")
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
+
+    st.subheader("HikerAPI für den Lokal-Finder (optional, bezahlt)")
+    st.write("Instagram gibt Posts nach Ort oder Hashtag nicht mehr an normale Anmeldungen heraus. Mit einem "
+             "Schlüssel von hikerapi.com holt der Lokal-Finder sie dort (etwa 0,60 bis 1 $ pro 1000 Anfragen, "
+             "Guthaben vorab aufladen). Dein Zweit-Account wird dabei nicht benutzt. Es gehen nur Gemeinden, "
+             "Koordinaten, Orts-IDs und Benutzernamen an den Dienst. Ohne Schlüssel sucht der Lokal-Finder über "
+             "Websuche und Kontosuche.")
+    from instapro.quellen import hiker
+    c = st.columns([3, 1, 1])
+    hk = c[0].text_input("HikerAPI-Schlüssel", type="password",
+                         placeholder="gespeichert" if hiker.aktiv() else "Access Key von hikerapi.com")
+    if c[1].button("Schlüssel speichern"):
+        geheim.setze(hiker.SCHLUESSEL, hk.strip())
+        st.success("Gespeichert." if hk.strip() else "Schlüssel entfernt.")
+    c[2].metric("Anfragen bisher", hiker.anfragen_gesamt())
+    neu_cfg["lokal"]["hiker_max_anfragen"] = st.number_input(
+        "Höchstens so viele HikerAPI-Anfragen pro Suche", 20, 5000, int(cfg["lokal"]["hiker_max_anfragen"]), step=50)
 
     st.subheader("3. Telegram-Eingang (Handy → PC)")
     st.write("Einmalig: In Telegram bei @BotFather `/newbot` anlegen, Token kopieren. Auf GitHub ein **privates** "

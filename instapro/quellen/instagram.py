@@ -495,6 +495,15 @@ def konten_suchen(begriff: str, *, protokoll: list | None = None) -> list[dict]:
 
 
 def diagnose(ort: str) -> list[str]:
+    """Testanfragen für den Lokal-Finder: über HikerAPI, falls ein Schlüssel gespeichert ist, sonst über die
+    Sitzung und die Websuche."""
+    from . import hiker
+    if hiker.aktiv():
+        return hiker.diagnose(ort)
+    return _diagnose_sitzung(ort)
+
+
+def _diagnose_sitzung(ort: str) -> list[str]:
     """Testanfragen für den Lokal-Finder: Kontosuche (bis zu 3 Wege) und eine Profilprüfung bei Instagram,
     dazu die Websuche über die Spürnase (ohne Instagram)."""
     from . import web
