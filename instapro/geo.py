@@ -26,22 +26,54 @@ def entfernung_km(lat1: float, lon1: float, lat2: float, lon2: float) -> float:
     return round(2 * r * math.asin(math.sqrt(a)), 1)
 
 
+# Kfz-Kennzeichen → Ort, damit Kürzel wie „HN“ nicht als Hannover o. Ä. gelesen werden.
+# Baden-Württemberg vollständig (Kreisstädte), dazu große Städte. Ergänzbar.
+KENNZEICHEN = {
+    "HN": "Heilbronn", "S": "Stuttgart", "LB": "Ludwigsburg", "WN": "Waiblingen", "ES": "Esslingen am Neckar",
+    "BB": "Böblingen", "GP": "Göppingen", "KÜN": "Künzelsau", "SHA": "Schwäbisch Hall",
+    "TBB": "Tauberbischofsheim", "MOS": "Mosbach", "HD": "Heidelberg", "MA": "Mannheim", "KA": "Karlsruhe",
+    "PF": "Pforzheim", "CW": "Calw", "FDS": "Freudenstadt", "RT": "Reutlingen", "TÜ": "Tübingen",
+    "BL": "Balingen", "AA": "Aalen", "HDH": "Heidenheim an der Brenz", "UL": "Ulm", "BC": "Biberach an der Riß",
+    "RV": "Ravensburg", "FN": "Friedrichshafen", "KN": "Konstanz", "VS": "Villingen-Schwenningen",
+    "TUT": "Tuttlingen", "RW": "Rottweil", "FR": "Freiburg im Breisgau", "EM": "Emmendingen", "OG": "Offenburg",
+    "BAD": "Baden-Baden", "RA": "Rastatt", "LÖ": "Lörrach", "WT": "Waldshut-Tiengen", "SIG": "Sigmaringen",
+    "ÖHR": "Öhringen", "SÄK": "Bad Säckingen", "BCH": "Buchen (Odenwald)", "EB": "Eberbach", "SIN": "Sinsheim",
+    "VAI": "Vaihingen an der Enz", "LEO": "Leonberg", "NT": "Nürtingen", "KIB": "Kirchheimbolanden",
+    "B": "Berlin", "M": "München", "HH": "Hamburg", "K": "Köln", "F": "Frankfurt am Main", "D": "Düsseldorf",
+    "H": "Hannover", "N": "Nürnberg", "DO": "Dortmund", "E": "Essen", "HB": "Bremen", "DD": "Dresden",
+    "L": "Leipzig", "WÜ": "Würzburg", "A": "Augsburg", "R": "Regensburg", "MZ": "Mainz", "WI": "Wiesbaden",
+    "KL": "Kaiserslautern", "LU": "Ludwigshafen am Rhein", "SB": "Saarbrücken", "DA": "Darmstadt",
+    "AB": "Aschaffenburg", "AN": "Ansbach", "BA": "Bamberg", "ER": "Erlangen", "IN": "Ingolstadt",
+}
+
+
+def kennzeichen_ort(eingabe: str) -> str | None:
+    """'HN' → 'Heilbronn' (auch 'hn', 'KUEN' für KÜN). Sonst None."""
+    k = eingabe.strip().upper().replace("AE", "Ä").replace("OE", "Ö").replace("UE", "Ü")
+    return KENNZEICHEN.get(k) if 1 <= len(k) <= 3 else None
+
+
 def ort_finden(name: str) -> dict | None:
-    """{'name', 'lat', 'lon'} oder None."""
+    """{'name', 'region', 'lat', 'lon'} oder None. Kfz-Kennzeichen werden vorher in den Ortsnamen übersetzt."""
     global _letzte_nominatim
-    schluessel = f"geo:{name.lower().strip()}"
+    name = kennzeichen_ort(name) or name
+    schluessel = f"geo2:{name.lower().strip()}"
     if (t := db.cache_hole(schluessel, 30 * db.TAG)) is not None:
         return t or None
     warte = 1.1 - (time.monotonic() - _letzte_nominatim)
     if warte > 0:
         time.sleep(warte)
     r = requests.get(NOMINATIM, params={"q": name, "format": "jsonv2", "limit": 1, "countrycodes": "de,at,ch",
-                                        "accept-language": "de"}, headers=UA, timeout=30)
+                                        "accept-language": "de", "addressdetails": 1}, headers=UA, timeout=30)
     _letzte_nominatim = time.monotonic()
     r.raise_for_status()
     j = r.json()
-    ergebnis = {"name": j[0]["display_name"].split(",")[0], "lat": float(j[0]["lat"]),
-                "lon": float(j[0]["lon"])} if j else {}
+    ergebnis = {}
+    if j:
+        adr = j[0].get("address") or {}
+        ergebnis = {"name": j[0]["display_name"].split(",")[0],
+                    "region": adr.get("state") or adr.get("county") or adr.get("country") or "",
+                    "lat": float(j[0]["lat"]), "lon": float(j[0]["lon"])}
     db.cache_setze(schluessel, ergebnis)
     return ergebnis or None
 

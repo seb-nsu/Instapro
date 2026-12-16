@@ -6,6 +6,7 @@ Kein Umgehen über Scrapling oder andere Wege.
 from __future__ import annotations
 
 import random
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 
@@ -20,6 +21,20 @@ class Gesperrt(RuntimeError):
     def __init__(self, bis: datetime):
         super().__init__(f"Instagram pausiert bis {bis.astimezone().strftime('%d.%m. %H:%M')}")
         self.bis = bis
+
+
+class Angehalten(RuntimeError):
+    """Der Nutzer hat „Anhalten“ oder „Suche abbrechen“ gedrückt. Laufende Aufträge hören an der nächsten
+    Anfrage auf; fortsetzbare Aufträge machen später an derselben Stelle weiter."""
+
+
+# Wird von der Oberfläche gesetzt und vor jeder Anfrage geprüft (Instagram, instagrapi, HikerAPI).
+anhalten = threading.Event()
+
+
+def pruefe_anhalten() -> None:
+    if anhalten.is_set():
+        raise Angehalten("Angehalten")
 
 
 def gesperrt_bis() -> datetime | None:
@@ -62,13 +77,18 @@ def erfolg() -> None:
 _letzte = 0.0
 
 
-def warte() -> None:
-    """Zufällige Pause vor jeder Instagram-Anfrage."""
+def warte(anhaltbar: bool = True) -> None:
+    """Zufällige Pause vor jeder Instagram-Anfrage. Hört sofort auf, wenn „Anhalten“ gedrückt wurde."""
     global _letzte
+    if anhaltbar:
+        pruefe_anhalten()
     pruefe()
     cfg = einstellungen.lade()["pausen"]
     soll = random.uniform(float(cfg["min"]), float(cfg["max"]))
     rest = soll - (time.monotonic() - _letzte)
     if rest > 0:
-        time.sleep(rest)
+        if anhaltbar and anhalten.wait(rest):
+            raise Angehalten("Angehalten")
+        if not anhaltbar:
+            time.sleep(rest)
     _letzte = time.monotonic()

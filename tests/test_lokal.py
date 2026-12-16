@@ -48,3 +48,26 @@ def test_sichtbar_auswahl():
 def test_geo():
     assert abs(geo.entfernung_km(49.1427, 9.2109, 49.1925, 9.2245) - 5.6) < 0.3     # Heilbronn–Neckarsulm
     assert geo.hashtag_fuer("Bad Friedrichshall") == "badfriedrichshall"
+
+
+def test_kennzeichen():
+    assert geo.kennzeichen_ort("HN") == "Heilbronn"
+    assert geo.kennzeichen_ort(" hn ") == "Heilbronn"
+    assert geo.kennzeichen_ort("KUEN") == "Künzelsau"
+    assert geo.kennzeichen_ort("Heilbronn") is None
+
+
+def test_ort_finden_nutzt_kennzeichen(monkeypatch):
+    gefragt = []
+
+    class Antwort:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return [{"display_name": "Heilbronn, Baden-Württemberg, Deutschland", "lat": "49.14", "lon": "9.22",
+                     "address": {"state": "Baden-Württemberg"}}]
+
+    monkeypatch.setattr(geo.requests, "get", lambda url, params, **k: gefragt.append(params["q"]) or Antwort())
+    o = geo.ort_finden("HN")
+    assert gefragt == ["Heilbronn"] and o["name"] == "Heilbronn" and o["region"] == "Baden-Württemberg"

@@ -77,6 +77,11 @@ def bearbeite(a: dict) -> None:
     except pacing.Gesperrt as e:
         _setze(a["id"], status="wartend", fehler=str(e), versuche=a["versuche"])
         return
+    except pacing.Angehalten:
+        jetzt = db.eins("SELECT status FROM auftraege WHERE id = ?", (a["id"],))
+        if jetzt and jetzt["status"] != "abgebrochen":           # fortsetzbar: später an derselben Stelle weiter
+            _setze(a["id"], status="wartend", versuche=a["versuche"], fehler="angehalten")
+        return
     except instagram.NichtAngemeldet as e:
         _setze(a["id"], status="wartend", fehler=str(e), versuche=a["versuche"])
         db.log(str(e), "warnung")
@@ -223,6 +228,8 @@ class Worker(threading.Thread):
                             self.pause.set()       # erst nach Anmeldung weiter
                         finally:
                             self.aktuell = None
+                            if not self.pause.is_set():
+                                pacing.anhalten.clear()   # „Suche abbrechen“ gilt nur für den einen Auftrag
                         continue
             except Exception as e:  # noqa: BLE001
                 db.log(f"Worker-Fehler: {e}", "fehler")
@@ -266,6 +273,26 @@ def status() -> dict:
     bis = pacing.gesperrt_bis()
     return {"auftraege": zahlen, "gesperrt_bis": bis.isoformat() if bis else None,
             "eingang_zuletzt": db.meta_hole("eingang_zuletzt")}
+
+
+def anhalten(an: bool) -> None:
+    """Pause an/aus. Ein laufender Auftrag hört an der nächsten Anfrage auf und macht später weiter."""
+    if an:
+        pacing.anhalten.set()
+    else:
+        pacing.anhalten.clear()
+
+
+def lokal_abbrechen(lauf_id: int) -> None:
+    """Bricht eine Lokal-Suche ab: Auftrag 'abgebrochen', Lauf beendet, Treffer bleiben."""
+    laeuft = db.eins("SELECT 1 FROM auftraege WHERE art = 'lokal' AND eingabe = ? AND status = 'laeuft'",
+                     (str(lauf_id),))
+    db.ausfuehren("UPDATE auftraege SET status = 'abgebrochen', aktualisiert = ? WHERE art = 'lokal' AND eingabe = ? "
+                  "AND status IN ('wartend', 'laeuft')", (db.jetzt(), str(lauf_id)))
+    db.ausfuehren("UPDATE lokal_laeufe SET fertig = COALESCE(fertig, ?) WHERE id = ?", (db.jetzt(), lauf_id))
+    db.meta_setze(f"lokal_lauf:{lauf_id}", "")
+    if laeuft:
+        pacing.anhalten.set()          # der Worker hört an der nächsten Anfrage auf und gibt das Zeichen wieder frei
 
 
 def lokal_starten(parameter: dict) -> int:

@@ -57,3 +57,31 @@ def test_telegram_links_aus():
                                "entities": [{"type": "text_link", "url": "https://github.com/a/b"}]})
     assert urls == ["https://www.instagram.com/reel/A1/", "https://github.com/a/b"]
     assert json.dumps(urls)
+
+
+def test_anhalten_greift_mitten_im_auftrag(monkeypatch):
+    import pytest
+    worker.anhalten(True)
+    with pytest.raises(pacing.Angehalten):
+        pacing.warte()
+    pacing.warte(anhaltbar=False)                    # Anmeldeprüfung geht trotzdem
+    worker.links_einreihen("https://example.org/y")
+    a = worker.naechster_auftrag()
+    monkeypatch.setattr(worker, "_ausfuehren", lambda a: pacing.warte())
+    worker.bearbeite(a)
+    zeile = db.eins("SELECT status, fehler, versuche FROM auftraege WHERE id = ?", (a["id"],))
+    assert zeile["status"] == "wartend" and zeile["fehler"] == "angehalten" and zeile["versuche"] == 0
+    worker.anhalten(False)
+    assert not pacing.anhalten.is_set()
+
+
+def test_lokal_suche_abbrechen():
+    lid = db.ausfuehren("INSERT INTO lokal_laeufe (ort, radius_km, lat, lon, parameter, gemeinden, erstellt) "
+                        "VALUES ('Heilbronn', 20, 49.1, 9.2, '{}', '[]', ?)", (db.jetzt(),))
+    worker.neu("lokal", str(lid))
+    db.ausfuehren("UPDATE auftraege SET status = 'laeuft' WHERE art = 'lokal'")
+    worker.lokal_abbrechen(lid)
+    assert db.eins("SELECT status FROM auftraege WHERE art = 'lokal'")["status"] == "abgebrochen"
+    assert db.eins("SELECT fertig FROM lokal_laeufe WHERE id = ?", (lid,))["fertig"]
+    assert pacing.anhalten.is_set()
+    worker.anhalten(False)

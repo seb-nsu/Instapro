@@ -80,7 +80,7 @@ def loader(login_noetig: bool = True):
 def angemeldet() -> str | None:
     """Prüft die Session mit einer Anfrage. Gibt den Benutzernamen zurück oder None."""
     try:
-        pacing.warte()
+        pacing.warte(anhaltbar=False)          # Anmeldung prüfen geht auch, während Instapro angehalten ist
         with fehlerbehandlung():
             return loader().test_login()
     except (NichtAngemeldet, pacing.Gesperrt):
@@ -347,7 +347,7 @@ def orte_suchen(name: str, lat: float, lng: float) -> list[dict]:
         try:
             with fehlerbehandlung():
                 orte = _orte_aus(_ortsuche_anfrage(weg, name, lat, lng), lat, lng)
-        except (pacing.Gesperrt, NichtAngemeldet):
+        except (pacing.Gesperrt, pacing.Angehalten, NichtAngemeldet):
             raise
         except Exception as e:  # noqa: BLE001 - ein Weg kaputt: nächsten probieren, aber protokollieren
             fehler.append(f"{weg}: {type(e).__name__} {str(e)[:120]}")
@@ -475,7 +475,7 @@ def konten_suchen(begriff: str, *, protokoll: list | None = None) -> list[dict]:
         try:
             with fehlerbehandlung():
                 daten = _kontosuche_anfrage(weg, begriff)
-        except (pacing.Gesperrt, NichtAngemeldet):
+        except (pacing.Gesperrt, pacing.Angehalten, NichtAngemeldet):
             raise
         except Exception as e:  # noqa: BLE001 - ein Weg kaputt: nächsten probieren, aber protokollieren
             fehler.append(f"{weg}: {type(e).__name__} {str(e)[:120]}")
@@ -518,7 +518,7 @@ def _diagnose_sitzung(ort: str) -> list[str]:
             try:
                 profil(konten[0]["username"])
                 zeilen.append("Profilprüfung: klappt (Follower, Bio, Kategorie gelesen)")
-            except (pacing.Gesperrt, NichtAngemeldet):
+            except (pacing.Gesperrt, pacing.Angehalten, NichtAngemeldet):
                 raise
             except Exception as e:  # noqa: BLE001
                 zeilen.append(f"Profilprüfung: Fehler {type(e).__name__}: {str(e)[:200]}")
