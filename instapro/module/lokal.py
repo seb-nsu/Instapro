@@ -127,12 +127,14 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
 
     nur_accounts = parameter["auswahl"] == ["accounts"]
     gefunden = 0
+    leer: list[str] = []
     for g in json.loads(l["gemeinden"]):
         quellen = [f"hashtag:{geo.hashtag_fuer(g['name'])}"]
         if f"orte:{g['name']}" not in erledigt:
             try:
                 orte = instagram.orte_suchen(g["name"])
-            except instagram.NichtGefunden:
+            except instagram.NichtGefunden as e:
+                db.log(f"Lokal-Finder: Ortssuche {g['name']} nicht gefunden ({e})", "warnung")
                 orte = []
             orte = [o for o in orte if o.get("lat") is not None
                     and geo.entfernung_km(g["lat"], g["lon"], o["lat"], o["lng"]) <= 8][:cfg["max_orte_pro_gemeinde"]]
@@ -149,9 +151,13 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
             grenze = cfg["max_posts_pro_ort"] if art == "ort" else cfg["max_posts_pro_hashtag"]
             try:
                 it = instagram.ort_posts(kennung) if art == "ort" else instagram.hashtag_posts(kennung)
-                gefunden += _quelle_lesen(it, lauf_id, l, g, q, ort_info, f, zaehler, grenze, nur_accounts)
-            except instagram.NichtGefunden:
-                pass
+                n = _quelle_lesen(it, lauf_id, l, g, q, ort_info, f, zaehler, grenze, nur_accounts)
+                gefunden += n
+                if n == 0:
+                    leer.append(q)
+            except instagram.NichtGefunden as e:
+                db.log(f"Lokal-Finder: {q} nicht gefunden ({str(e)[:120]})", "warnung")
+                leer.append(q)
             erledigt.add(q)
             db.meta_setze(erledigt_key, json.dumps(sorted(erledigt)))
 
@@ -160,6 +166,12 @@ def lauf(lauf_id: int) -> tuple[str, bool]:
     db.ausfuehren("UPDATE lokal_laeufe SET fertig = ? WHERE id = ?", (db.jetzt(), lauf_id))
     db.meta_setze(erledigt_key, "")
     neu = db.eins("SELECT COUNT(*) AS n FROM lokal_posts WHERE lauf_id = ?", (lauf_id,))["n"]  # erstmals gesehen
+    if leer:
+        db.log(f"Lokal-Finder Lauf {lauf_id}: {len(leer)} Quellen ohne Posts, z. B. {', '.join(leer[:5])}",
+               "warnung" if gefunden == 0 else "info")
+    if gefunden == 0:
+        return ("0 Posts gelesen. Instagram hat für keinen Ort und keinen Hashtag etwas geliefert; "
+                "Einzelheiten im Protokoll (Übersicht) oder mit „instapro test-lokal <Ort>“."), True
     return f"{gefunden} Posts gelesen, {neu} neu seit dem letzten Mal", True
 
 
