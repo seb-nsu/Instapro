@@ -90,7 +90,11 @@ def fehlerbehandlung() -> Iterator[None]:
             ex.SentryBlock, ex.ProxyAddressIsBlocked) as e:
         pacing.sperre(grund=f"instagrapi {type(e).__name__}: {str(e)[:150]}")
         raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
-    except (ex.ChallengeError, ex.LoginRequired, ex.ClientUnauthorizedError) as e:
+    except ex.ChallengeError as e:
+        zuruecksetzen()
+        pacing.sperre_bis_freigabe(grund=f"instagrapi {type(e).__name__}")
+        raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
+    except (ex.LoginRequired, ex.ClientUnauthorizedError) as e:
         zuruecksetzen()
         pacing.sperre(grund=f"instagrapi {type(e).__name__}")
         raise instagram.NichtAngemeldet(
@@ -100,6 +104,10 @@ def fehlerbehandlung() -> Iterator[None]:
         raise NichtGefunden(str(e)[:200]) from e
     except ex.ClientError as e:
         text = str(e)
+        if instagram.ist_sicherheitspruefung(text):
+            zuruecksetzen()
+            pacing.sperre_bis_freigabe(grund=f"instagrapi: {text[:150]}")
+            raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
         if "spam" in text or instagram.ist_drosselung(text):
             pacing.sperre(grund=f"instagrapi: {text[:150]}")
             raise pacing.Gesperrt(pacing.gesperrt_bis()) from e

@@ -10,13 +10,16 @@ BASIS = Path(os.environ.get("INSTAPRO_HOME", Path(__file__).resolve().parent.par
 DATEN = BASIS / "daten"
 
 STANDARD: dict = {
-    "instagram": {"account": ""},
-    "pausen": {"min": 3.0, "max": 8.0, "nach_drosselung_min": 30},
+    "instagram": {"account": "", "user_agent": ""},   # user_agent: Kennung des Browsers, aus dem das Cookie stammt
+    "pausen": {"min": 20.0, "max": 45.0, "nach_drosselung_min": 360,
+               "max_pro_tag": 150,               # Anfragen mit dem Zweit-Account je Tag (alle Module zusammen)
+               "nach_anmeldung_min": 180},       # Ruhezeit nach einer neuen Anmeldung
     "eingang": {"repo": "", "abruf_minuten": 60, "chat_id": ""},
     "github_finder": {
         "modus": "standard",            # schnell | standard | vollstaendig
         "max_posts_pro_lauf": 50,
         "kommentare": 5,
+        "erst_ohne_anmeldung": False,   # True: Einzelbeiträge erst öffentlich lesen, Zweit-Account nur ohne Repo darin
         "ocr": True,
         "audio": True,
         "frame_abstand_s": 1.5,

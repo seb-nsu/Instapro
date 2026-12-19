@@ -20,7 +20,7 @@ import tempfile
 import time
 from pathlib import Path
 
-from . import db, einstellungen
+from . import db, einstellungen, pacing
 from .quellen import instagram
 
 
@@ -45,6 +45,10 @@ def anmelden(name: str, warte_s: int = 600) -> str:
             seite.goto("https://www.instagram.com/accounts/login/")
             ende = time.monotonic() + warte_s
             cookies: dict = {}
+            try:
+                ua = seite.evaluate("navigator.userAgent")
+            except Exception:  # noqa: BLE001
+                ua = ""
             while time.monotonic() < ende:
                 cookies = {c["name"]: c["value"] for c in ctx.cookies("https://www.instagram.com")}
                 if cookies.get("sessionid") and cookies.get("ds_user_id"):
@@ -58,9 +62,11 @@ def anmelden(name: str, warte_s: int = 600) -> str:
             browser.close()
     if not cookies.get("sessionid"):
         raise instagram.NichtAngemeldet("Anmeldung nicht abgeschlossen (Fenster geschlossen oder Zeit abgelaufen).")
+    _pruefe_keine_sperre()
     instagram.speichere_session(name, cookies)
     cfg = einstellungen.lade()
     cfg["instagram"]["account"] = name
+    cfg["instagram"]["user_agent"] = ua
     einstellungen.speichere(cfg)
     wer = instagram.angemeldet()
     if not wer:
@@ -72,6 +78,7 @@ def anmelden(name: str, warte_s: int = 600) -> str:
         cfg["instagram"]["account"] = wer.lower()
         einstellungen.speichere(cfg)
     db.log(f"Bei Instagram angemeldet als {wer}")
+    pacing.ruhezeit_nach_anmeldung()
     return wer
 
 
@@ -127,19 +134,49 @@ def aus_firefox(name: str) -> str:
             break
     if not cookies.get("sessionid"):
         raise instagram.NichtAngemeldet("In Firefox ist niemand bei Instagram angemeldet.")
-    alt = einstellungen.lade()["instagram"]["account"]
+    _pruefe_keine_sperre()
+    alt_cfg = einstellungen.lade()["instagram"]
+    alt, alt_ua = alt_cfg["account"], alt_cfg.get("user_agent", "")
     instagram.speichere_session(name, cookies)
     cfg = einstellungen.lade()
     cfg["instagram"]["account"] = name
+    cfg["instagram"]["user_agent"] = firefox_user_agent(p)
     einstellungen.speichere(cfg)
     wer = instagram.angemeldet()
     if not wer or wer.lower() != name:
         instagram.abmelden(name)             # falscher Account: nichts behalten
         cfg["instagram"]["account"] = alt
+        cfg["instagram"]["user_agent"] = alt_ua
         einstellungen.speichere(cfg)
         if wer:
             raise instagram.NichtAngemeldet(
                 f"In Firefox ist @{wer} angemeldet, nicht @{name}. Bitte in Firefox zum Zweit-Account wechseln.")
         raise instagram.NichtAngemeldet("Instagram nimmt die Firefox-Anmeldung nicht an.")
     db.log(f"Instagram-Anmeldung aus Firefox übernommen: {wer}")
+    pacing.ruhezeit_nach_anmeldung()
     return wer
+
+
+def _pruefe_keine_sperre() -> None:
+    """Während einer Pause (Drosselung, Sicherheitsprüfung) keine Anmeldung prüfen: das wäre eine Anfrage."""
+    bis = pacing.gesperrt_bis()
+    if bis:
+        raise instagram.NichtAngemeldet(
+            f"{pacing.Gesperrt(bis)}. Erst wenn die Pause vorbei ist (oder nach „Pause aufheben“) die Anmeldung "
+            "übernehmen.")
+
+
+def firefox_user_agent(profil: Path) -> str:
+    """Kennung des Firefox, aus dem das Cookie stammt. Instaloader schickt dieselbe, damit Instagram die
+    Sitzung nicht auf einem fremden Gerät sieht."""
+    version = ""
+    try:
+        for zeile in (profil / "compatibility.ini").read_text(encoding="utf-8", errors="ignore").splitlines():
+            if zeile.startswith("LastVersion="):
+                version = zeile.split("=", 1)[1].split(".", 1)[0]
+                break
+    except OSError:
+        pass
+    if not version.isdigit():
+        return ""
+    return f"Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:{version}.0) Gecko/20100101 Firefox/{version}.0"

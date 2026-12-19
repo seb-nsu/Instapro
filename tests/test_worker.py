@@ -61,6 +61,7 @@ def test_telegram_links_aus():
 
 def test_anhalten_greift_mitten_im_auftrag(monkeypatch):
     import pytest
+    monkeypatch.setattr(pacing.time, "sleep", lambda s: None)    # Pausen sind mindestens 20 s
     worker.anhalten(True)
     with pytest.raises(pacing.Angehalten):
         pacing.warte()

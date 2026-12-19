@@ -687,10 +687,20 @@ with reiter[6]:
 
     st.subheader("Pausen und Lokal-Finder")
     c = st.columns(4)
-    neu_cfg["pausen"]["min"] = c[0].number_input("Pause min (s)", 1.0, 60.0, float(cfg["pausen"]["min"]))
-    neu_cfg["pausen"]["max"] = c[1].number_input("Pause max (s)", 2.0, 120.0, float(cfg["pausen"]["max"]))
-    neu_cfg["pausen"]["nach_drosselung_min"] = c[2].number_input("Pause nach Drosselung (min)", 10, 1440,
-                                                                 int(cfg["pausen"]["nach_drosselung_min"]))
+    pz = cfg["pausen"]
+    neu_cfg["pausen"]["min"] = c[0].number_input("Pause min (s)", pacing.PAUSE_MIN_S, 600.0,
+                                                 max(float(pz["min"]), pacing.PAUSE_MIN_S))
+    neu_cfg["pausen"]["max"] = c[1].number_input("Pause max (s)", pacing.PAUSE_MAX_S, 1200.0,
+                                                 max(float(pz["max"]), pacing.PAUSE_MAX_S))
+    neu_cfg["pausen"]["nach_drosselung_min"] = c[2].number_input(
+        "Pause nach Drosselung (min)", pacing.SPERRE_MIN_MIN, 2880,
+        max(int(pz["nach_drosselung_min"]), pacing.SPERRE_MIN_MIN))
+    neu_cfg["pausen"]["max_pro_tag"] = c[3].number_input(
+        "Instagram-Anfragen pro Tag", 10, 1000, int(pz["max_pro_tag"]),
+        help=f"Heute schon: {pacing.anfragen_heute()}. Gilt für alle Module mit dem Zweit-Account.")
+    neu_cfg["pausen"]["nach_anmeldung_min"] = c[0].number_input(
+        "Ruhezeit nach neuer Anmeldung (min)", 0, 2880, int(pz["nach_anmeldung_min"]))
+    c = st.columns(4)
     lk = neu_cfg["lokal"]
     lk["gemeindearten"] = c[3].multiselect("Gemeinden", ["city", "town", "village"], lk["gemeindearten"],
                                            format_func={"city": "Städte", "town": "Kleinstädte",
