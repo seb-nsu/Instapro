@@ -237,11 +237,13 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
 
 
 def _profil_mit_cache(name: str) -> dict:
+    """Profil/Bio über Instaloader (Browser-Kennung wie Firefox), nicht über instagrapi (Android-App): dasselbe
+    Cookie bei jedem Beitrag als Browser und als App sieht nach gestohlenem Cookie aus. 30 Tage zwischengespeichert,
+    damit häufige Autoren nicht immer wieder abgefragt werden."""
     schluessel = f"profil:{name}"
-    if (p := db.cache_hole(schluessel, db.TAG)) is not None:
+    if (p := db.cache_hole(schluessel, 30 * db.TAG)) is not None:
         return p
-    from ..quellen import igapi
-    p = igapi.profil(name) if igapi.aktiv() else instagram.profil(name)
+    p = instagram.profil(name)
     db.cache_setze(schluessel, p)
     return p
 
