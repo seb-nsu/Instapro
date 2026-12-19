@@ -327,6 +327,39 @@ def naechster(it) -> Any | None:
             return None
 
 
+_seiten: dict = {}      # letzter Iterator je Account, damit Folgeseiten kein neues Profil abfragen
+
+
+def konto_seite(name: str, cursor: str | None = None, groesse: int = 12) -> tuple[list[dict], str | None]:
+    """Eine Seite Posts eines Accounts über die Web-Schnittstelle (Browser-Kennung wie Firefox), neueste zuerst.
+
+    Gibt (posts, nächster_cursor oder None) zurück. Der Cursor ist der eingefrorene Instaloader-Iterator als JSON.
+    Jeder Post hat das Format von `post_zu_dict(mit_medien=True)` plus `angeheftet`, `kommentare` und `_post`
+    (das Instaloader-Objekt, für `kommentare_von`)."""
+    alt = _seiten.get(name)
+    if alt and cursor and alt[0] == cursor:
+        it = alt[1]
+    else:
+        it, _ = profil_posts(name, json.loads(cursor) if cursor else None)
+    posts = []
+    for _ in range(groesse):
+        p = naechster(it)
+        if p is None:
+            _seiten.pop(name, None)
+            return posts, None
+        if p.is_video or p.typename == "GraphSidecar":
+            pacing.warte()                       # Video- und Karussell-Links brauchen eine weitere Anfrage
+        with fehlerbehandlung():
+            d = post_zu_dict(p, mit_medien=True)
+        d["angeheftet"] = bool(_sicher(lambda: p.is_pinned))
+        d["kommentare"] = _sicher(lambda: p.comments) or 0
+        d["_post"] = p
+        posts.append(d)
+    weiter = json.dumps(it.freeze()._asdict())
+    _seiten[name] = (weiter, it)
+    return posts, weiter
+
+
 # Die Web-Endpunkte für Orte und Hashtags (web/search/topsearch, explore/locations, tags/web_info) gibt
 # Instagram nicht mehr heraus (404, Test 16.12.2026). Der Lokal-Finder nutzt deshalb die Mobil-Schnittstelle
 # auf i.instagram.com mit derselben Sitzung (wie Instaloader es für Stories tut). Jede Anfrage einzeln,
