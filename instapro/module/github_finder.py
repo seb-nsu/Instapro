@@ -19,6 +19,8 @@ from ..quellen import instagram, video, web
 from . import speicher
 
 LINK_IN_BIO = re.compile(r"link\s*(in|im|in der|in my)?\s*(bio|profil)|👆|☝️|🔗\s*bio", re.I)
+# „Comment "Python" for links“: Die Links gibt es nur per Direktnachricht, nicht im Beitrag oder in der Bio.
+NUR_PER_DM = re.compile(r"(comment|kommentier\w*)\s+[\"“'„]?[\w-]+[\"”'“]?\s+(for|to get|und|for the)\b", re.I)
 
 
 @dataclass
@@ -213,7 +215,7 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
         andere += s.kurz_links(k["text"], fundort) if k["vom_autor"] else []
         kommentar_text.append(f"{k['autor']}: {k['text']}")
     ocr_text, transkript = _medien_auswerten(s, flags, videos=d.get("videos", []), bilder=d.get("bilder", []))
-    if flags["bio"] and d.get("autor") and (LINK_IN_BIO.search(d.get("caption", "")) or not s.funde):
+    if flags["bio"] and d.get("autor") and _bio_lohnt(s, d.get("caption", ""), ocr_text, transkript):
         try:
             cache = profil_cache if profil_cache is not None else {}
             if d["autor"] not in cache:
@@ -223,6 +225,8 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
             raise
         except (instagram.NichtAngemeldet, instagram.NichtGefunden) as e:
             hinweise.append(f"Bio nicht lesbar: {e}")
+    if not s.funde and NUR_PER_DM.search(d.get("caption", "")):
+        hinweise.append("Links gibt es nur per Direktnachricht")
     webtext = _webseiten(s, andere) if flags["web"] else ""
     speicher.inhalt_speichern({
         "url": url, "plattform": "instagram", "autor": d.get("autor"), "datum": d.get("datum"),
@@ -233,6 +237,17 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     db.ausfuehren("INSERT OR IGNORE INTO gesehen (plattform, kennung, account, erstellt) VALUES (?, ?, ?, ?)",
                   ("instagram", d.get("shortcode") or shortcode, d.get("autor"), db.jetzt()))
     return Ergebnis(url, repos, hinweise)
+
+
+def _bio_lohnt(s: Sammler, caption: str, *texte: str) -> bool:
+    """Die Bio kostet eine Instagram-Anfrage. Nur lesen, wenn der Beitrag dorthin zeigt („Link in Bio“) oder
+    GitHub erwähnt, ohne dass ein Repo gefunden wurde. Viele Beiträge haben gar kein Repo (Roadmaps, Tipps):
+    dann keine Anfrage für die Bio."""
+    if LINK_IN_BIO.search(caption):
+        return True
+    if s.funde:
+        return False
+    return "github" in " ".join((caption, *texte)).lower()
 
 
 def _profil_mit_cache(name: str) -> dict:
