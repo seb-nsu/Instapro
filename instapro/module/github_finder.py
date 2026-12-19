@@ -193,7 +193,8 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
             hinweise.append("ohne Anmeldung gelesen")
     if d is None:
         try:
-            d = instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"])
+            d = instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"],
+                               kommentare_wenn=_kommentare_noetig(cfg))
         except instagram.SitzungAbgelaufen:
             raise                                # Worker hält an, bis die Anmeldung erneuert ist
         except instagram.NichtAngemeldet:
@@ -256,6 +257,13 @@ def _oeffentlich_lesen(shortcode: str) -> dict | None:
 def _reicht(caption: str) -> bool:
     """Steht ein Repo schon in der öffentlichen Beschreibung (und kein „Link in Bio“)? Dann keine Anmeldung."""
     return bool(caption) and bool(links.github_repos(caption)) and not LINK_IN_BIO.search(caption)
+
+
+def _kommentare_noetig(cfg: dict):
+    """Kommentare nur laden, wenn die Beschreibung noch kein Repo nennt (Einstellung `kommentare_immer`)."""
+    if cfg.get("kommentare_immer", False):
+        return lambda caption: True
+    return lambda caption: not _reicht(caption)
 
 
 def _instagram_ohne_login(shortcode: str) -> dict:
@@ -349,7 +357,8 @@ def instagram_account(name: str) -> tuple[Ergebnis, bool]:
         def bearbeite(d: dict) -> None:
             nonlocal budget
             d["kommentar_liste"] = []
-            if flags["kommentare"] and d.get("kommentare") and d.get("media_id"):
+            if (flags["kommentare"] and d.get("kommentare") and d.get("media_id")
+                    and _kommentare_noetig(cfg)(d.get("caption") or "")):
                 try:
                     d["kommentar_liste"] = igapi.kommentare(d["media_id"], name, flags["kommentare"])
                 except (pacing.Gesperrt, pacing.Angehalten, instagram.NichtAngemeldet, igapi.Abbruch):

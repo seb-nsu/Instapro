@@ -211,3 +211,12 @@ def test_sicherheitspruefung_sperrt_bis_freigabe(art, text):
             raise getattr(ex, art)(text)
     assert pacing.gesperrt_bis() - datetime.now(timezone.utc) > timedelta(days=20)
     pacing.entsperre()
+
+
+def test_kommentare_nur_ohne_repo_in_beschreibung():
+    from instapro.module import github_finder
+    noetig = github_finder._kommentare_noetig({})
+    assert noetig("Tool: github.com/foo/bar") is False
+    assert noetig("Link in Bio! github.com/foo/bar") is True
+    assert noetig("Repo in den Kommentaren 👇") is True
+    assert github_finder._kommentare_noetig({"kommentare_immer": True})("github.com/foo/bar") is True

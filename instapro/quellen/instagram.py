@@ -10,7 +10,7 @@ from __future__ import annotations
 import json
 import os
 from contextlib import contextmanager
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 
 from .. import db, einstellungen, pacing
 
@@ -240,13 +240,17 @@ def _werbung_im_text(text: str) -> bool:
 
 # ---------------------------------------------------------------- Abrufe ----
 
-def post(shortcode: str, *, mit_medien: bool = True, kommentare: int = 0) -> dict:
+def post(shortcode: str, *, mit_medien: bool = True, kommentare: int = 0,
+         kommentare_wenn: Callable[[str], bool] | None = None) -> dict:
+    """`kommentare_wenn(caption)`: Kommentare nur laden, wenn das True ergibt (spart Anfragen)."""
     import instaloader
     L = loader()
     pacing.warte()
     with fehlerbehandlung():
         p = instaloader.Post.from_shortcode(L.context, shortcode)
         d = post_zu_dict(p, mit_medien=mit_medien)
+    if kommentare and kommentare_wenn is not None and not kommentare_wenn(d.get("caption") or ""):
+        kommentare = 0
     d["kommentar_liste"] = kommentare_von(p, kommentare) if kommentare else []
     return d
 
