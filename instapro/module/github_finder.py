@@ -186,6 +186,8 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     hinweise = []
     try:
         d = post_daten or instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"])
+    except instagram.SitzungAbgelaufen:
+        raise                                    # Worker hält an, bis die Anmeldung erneuert ist
     except instagram.NichtAngemeldet:
         d = _instagram_ohne_login(shortcode)
         hinweise.append("ohne Anmeldung gelesen (nur Beschreibung)")
@@ -209,6 +211,8 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
             if d["autor"] not in cache:
                 cache[d["autor"]] = _profil_mit_cache(d["autor"])
             _bio(s, cache[d["autor"]])
+        except instagram.SitzungAbgelaufen:
+            raise
         except (instagram.NichtAngemeldet, instagram.NichtGefunden) as e:
             hinweise.append(f"Bio nicht lesbar: {e}")
     webtext = _webseiten(s, andere) if flags["web"] else ""

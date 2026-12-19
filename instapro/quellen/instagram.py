@@ -21,6 +21,13 @@ class NichtAngemeldet(RuntimeError):
     pass
 
 
+class SitzungAbgelaufen(NichtAngemeldet):
+    """Die gespeicherte Sitzung gilt nicht mehr (Instagram leitet mit 302 zur Anmeldung um).
+
+    Anders als „gar nicht angemeldet“ gibt es hier keinen Ausweichweg ohne Anmeldung: der Worker hält an,
+    bis die Anmeldung erneuert ist. Keine Sperre, damit die neue Anmeldung sofort geprüft werden kann."""
+
+
 class NichtGefunden(RuntimeError):
     pass
 
@@ -96,6 +103,18 @@ def ist_drosselung(text: str) -> bool:
     return any(s in text for s in _DROSSELUNG)
 
 
+# Abgelaufene Sitzung: Instaloader meldet die Umleitung als „302 Found when accessing …“ (ConnectionException)
+# oder „Redirected to login page“ (AbortDownloadException).
+_UMLEITUNG = ("302 Found", "Redirected to login page", "/accounts/login")
+
+ABGELAUFEN = ("Die Instagram-Anmeldung ist abgelaufen (Instagram leitet zur Anmeldeseite um). Im Browser beim "
+              "Zweit-Account anmelden und in Instapro die Anmeldung aus Firefox neu übernehmen.")
+
+
+def ist_umleitung_zur_anmeldung(text: str) -> bool:
+    return any(s in text for s in _UMLEITUNG)
+
+
 @contextmanager
 def fehlerbehandlung() -> Iterator[None]:
     """Übersetzt Instaloader-Fehler. Drosselung → Sperre und Abbruch."""
@@ -108,6 +127,8 @@ def fehlerbehandlung() -> Iterator[None]:
         raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
     except ex.AbortDownloadException as e:
         text = str(e)
+        if ist_umleitung_zur_anmeldung(text):
+            raise SitzungAbgelaufen(ABGELAUFEN) from e
         if ist_drosselung(text):
             pacing.sperre(grund=text[:200])
             raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
@@ -118,6 +139,8 @@ def fehlerbehandlung() -> Iterator[None]:
         raise NichtGefunden(str(e)) from e
     except ex.ConnectionException as e:
         text = str(e)
+        if ist_umleitung_zur_anmeldung(text):
+            raise SitzungAbgelaufen(ABGELAUFEN) from e
         if ist_drosselung(text):
             pacing.sperre(grund=text[:200])
             raise pacing.Gesperrt(pacing.gesperrt_bis()) from e

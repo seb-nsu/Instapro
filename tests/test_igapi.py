@@ -112,3 +112,40 @@ def test_instagrapi_clienterror_feedback_sperrt():
         with igapi.fehlerbehandlung():
             raise ex.ClientError('{"message":"feedback_required","spam":true}')
     pacing.entsperre()
+
+
+@pytest.mark.parametrize("art, text", [
+    ("ConnectionException", "JSON Query to graphql/query: 302 Found when accessing https://www.instagram.com/"),
+    ("AbortDownloadException", "Redirected to login page. You've been logged out, please wait some time, "
+                               "recreate the session and try again")])
+def test_instaloader_umleitung_zur_anmeldung(art, text):
+    """302 zur Anmeldeseite = Sitzung abgelaufen: sofort anhalten (nicht weiterprobieren), aber nicht sperren,
+    damit die neue Anmeldung gleich geprüft werden kann."""
+    from instaloader import exceptions as ex
+    with pytest.raises(instagram.SitzungAbgelaufen, match="abgelaufen"):
+        with instagram.fehlerbehandlung():
+            raise getattr(ex, art)(text)
+    assert pacing.gesperrt_bis() is None
+
+
+def test_abgelaufene_sitzung_kein_ausweichweg(monkeypatch):
+    """Bei abgelaufener Sitzung liest der GitHub-Finder nicht ohne Anmeldung weiter, der Worker hält an."""
+    from instapro import worker
+    from instapro.module import github_finder
+    monkeypatch.setattr(github_finder, "_cfg", lambda: {"modus": "schnell", "kommentare": 5})
+    monkeypatch.setattr(instagram, "post", lambda *a, **k: (_ for _ in ()).throw(
+        instagram.SitzungAbgelaufen(instagram.ABGELAUFEN)))
+    ohne = []
+    monkeypatch.setattr(github_finder, "_instagram_ohne_login", lambda sc: ohne.append(sc))
+    with pytest.raises(instagram.SitzungAbgelaufen):
+        github_finder.instagram_beitrag("X1")
+    assert ohne == []
+    worker.links_einreihen("https://www.instagram.com/p/X1/\nhttps://www.instagram.com/p/X2/")
+    monkeypatch.setattr(worker, "anderer_worker_aktiv", lambda: False)
+    monkeypatch.setattr(worker, "zeitplan", lambda: None)
+    aufrufe = []
+    monkeypatch.setattr(worker, "_ausfuehren", lambda a: (aufrufe.append(a["id"]),
+                                                          github_finder.instagram_beitrag("X1"))[1])
+    worker.einmal()
+    assert len(aufrufe) == 1                                   # nach dem ersten Auftrag Schluss
+    assert {a["status"] for a in db.abfrage("SELECT status FROM auftraege")} == {"wartend"}
