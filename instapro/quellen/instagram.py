@@ -59,12 +59,16 @@ def abmelden(name: str) -> None:
 
 
 def _neuer_loader():
+    """Ein Gerät für das Cookie: dieselbe Browser-Kennung wie der Browser, aus dem es stammt, und keine
+    iPhone/iPad-App-Anfragen (iphone_support=False). Dasselbe Cookie gleichzeitig als Browser und als App sieht
+    für Instagram wie ein gestohlenes Cookie aus (Sicherheitsprüfung per E-Mail, 19.12.2026)."""
     import instaloader
+    ua = einstellungen.lade()["instagram"].get("user_agent") or None
     return instaloader.Instaloader(
         quiet=True, download_pictures=False, download_videos=False, download_video_thumbnails=False,
         download_geotags=False, download_comments=False, save_metadata=False, compress_json=False,
         max_connection_attempts=1, request_timeout=60, fatal_status_codes=[400, 401, 429],
-        sleep=True,
+        sleep=True, user_agent=ua, iphone_support=False,
     )
 
 
@@ -115,6 +119,19 @@ def ist_umleitung_zur_anmeldung(text: str) -> bool:
     return any(s in text for s in _UMLEITUNG)
 
 
+# Sicherheitsprüfung: Instagram will eine Bestätigung (meist per E-Mail). Dann alles stoppen bis zur Freigabe.
+_PRUEFUNG = ("checkpoint_required", "challenge_required", "/challenge/", "ChallengeRequired")
+
+
+def ist_sicherheitspruefung(text: str) -> bool:
+    return any(s in text for s in _PRUEFUNG)
+
+
+def _stoppe_wegen_pruefung(text: str, e: Exception):
+    pacing.sperre_bis_freigabe(grund=text[:150])
+    raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
+
+
 @contextmanager
 def fehlerbehandlung() -> Iterator[None]:
     """Übersetzt Instaloader-Fehler. Drosselung → Sperre und Abbruch."""
@@ -127,6 +144,8 @@ def fehlerbehandlung() -> Iterator[None]:
         raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
     except ex.AbortDownloadException as e:
         text = str(e)
+        if ist_sicherheitspruefung(text):
+            _stoppe_wegen_pruefung(text, e)
         if ist_umleitung_zur_anmeldung(text):
             raise SitzungAbgelaufen(ABGELAUFEN) from e
         if ist_drosselung(text):
@@ -134,11 +153,15 @@ def fehlerbehandlung() -> Iterator[None]:
             raise pacing.Gesperrt(pacing.gesperrt_bis()) from e
         raise
     except ex.LoginRequiredException as e:
+        if ist_sicherheitspruefung(str(e)) or "checkpoint" in str(e) or "challenge" in str(e):
+            _stoppe_wegen_pruefung(str(e), e)
         raise NichtAngemeldet("Instagram verlangt eine Anmeldung. Session abgelaufen?") from e
     except (ex.ProfileNotExistsException, ex.QueryReturnedNotFoundException) as e:
         raise NichtGefunden(str(e)) from e
     except ex.ConnectionException as e:
         text = str(e)
+        if ist_sicherheitspruefung(text):
+            _stoppe_wegen_pruefung(text, e)
         if ist_umleitung_zur_anmeldung(text):
             raise SitzungAbgelaufen(ABGELAUFEN) from e
         if ist_drosselung(text):

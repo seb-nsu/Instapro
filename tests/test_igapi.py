@@ -18,7 +18,7 @@ def test_quelle_waehlen(monkeypatch):
 
 @pytest.mark.parametrize("fehler, erwartet", [
     ("PleaseWaitFewMinutes", pacing.Gesperrt), ("RateLimitError", pacing.Gesperrt),
-    ("FeedbackRequired", pacing.Gesperrt), ("ChallengeRequired", instagram.NichtAngemeldet),
+    ("FeedbackRequired", pacing.Gesperrt), ("ChallengeRequired", pacing.Gesperrt),
     ("LoginRequired", instagram.NichtAngemeldet), ("LocationNotFound", instagram.NichtGefunden)])
 def test_fehler_werden_uebersetzt(fehler, erwartet):
     from instagrapi import exceptions as ex
@@ -136,10 +136,12 @@ def test_abgelaufene_sitzung_kein_ausweichweg(monkeypatch):
     monkeypatch.setattr(instagram, "post", lambda *a, **k: (_ for _ in ()).throw(
         instagram.SitzungAbgelaufen(instagram.ABGELAUFEN)))
     ohne = []
-    monkeypatch.setattr(github_finder, "_instagram_ohne_login", lambda sc: ohne.append(sc))
+    monkeypatch.setattr(github_finder, "_instagram_ohne_login", lambda sc: ohne.append(sc) or {
+        "shortcode": sc, "url": f"https://www.instagram.com/p/{sc}/", "autor": "a", "caption": "Repo im Kommentar",
+        "typ": "", "videos": [], "bilder": [], "kommentar_liste": []})
     with pytest.raises(instagram.SitzungAbgelaufen):
         github_finder.instagram_beitrag("X1")
-    assert ohne == []
+    assert ohne == []                                          # kein Ausweichen ohne Anmeldung
     worker.links_einreihen("https://www.instagram.com/p/X1/\nhttps://www.instagram.com/p/X2/")
     monkeypatch.setattr(worker, "anderer_worker_aktiv", lambda: False)
     monkeypatch.setattr(worker, "zeitplan", lambda: None)
@@ -149,3 +151,63 @@ def test_abgelaufene_sitzung_kein_ausweichweg(monkeypatch):
     worker.einmal()
     assert len(aufrufe) == 1                                   # nach dem ersten Auftrag Schluss
     assert {a["status"] for a in db.abfrage("SELECT status FROM auftraege")} == {"wartend"}
+
+
+def test_beitrag_erst_ohne_anmeldung(monkeypatch):
+    """Wahlweise (aus als Standard): Steht das Repo schon in der öffentlichen Beschreibung, bleibt der Zweit-Account
+    unbenutzt."""
+    from instapro.module import github_finder
+    from instapro.quellen import github
+    monkeypatch.setattr(github, "repo_daten", lambda n: {
+        "full_name": n, "github_id": 1, "url": f"https://github.com/{n}", "beschreibung": "", "sterne": 1,
+        "sprache": "", "lizenz": "", "topics": [], "archiviert": False, "fork": False, "letzter_push": ""})
+    monkeypatch.setattr(github_finder, "_cfg", lambda: {"modus": "schnell", "kommentare": 5,
+                                                       "erst_ohne_anmeldung": True})
+    monkeypatch.setattr(github_finder, "_instagram_ohne_login", lambda sc: {
+        "shortcode": sc, "url": f"https://www.instagram.com/p/{sc}/", "autor": "a",
+        "caption": "Heute: github.com/foo/bar", "typ": "", "videos": [], "bilder": [], "kommentar_liste": []})
+    angemeldet = []
+    monkeypatch.setattr(instagram, "post", lambda *a, **k: angemeldet.append(a))
+    erg = github_finder.instagram_beitrag("X9")
+    assert erg.repos == ["foo/bar"] and angemeldet == []
+
+
+def test_pausen_untergrenze_und_tagesgrenze(monkeypatch):
+    """Alte Einstellungen (3–8 s) gelten nicht mehr: mindestens 20 s. Über der Tagesgrenze: Gesperrt."""
+    import random
+    gesehen = []
+    monkeypatch.setattr(random, "uniform", lambda a, b: gesehen.append((a, b)) or 0.0)
+    cfg = einstellungen.lade()
+    cfg["pausen"].update({"min": 3.0, "max": 8.0, "max_pro_tag": 2})
+    einstellungen.speichere(cfg)
+    pacing.warte(anhaltbar=False)
+    assert gesehen[0][0] >= pacing.PAUSE_MIN_S and gesehen[0][1] >= pacing.PAUSE_MAX_S
+    pacing.warte(anhaltbar=False)
+    with pytest.raises(pacing.Gesperrt, match="Tagesobergrenze"):
+        pacing.warte(anhaltbar=False)
+    assert pacing.gesperrt_bis() is None                      # keine Drosselungs-Sperre, nur bis morgen
+
+
+def test_sperre_mindestens_6h_und_erfolg_setzt_nicht_zurueck():
+    from datetime import timedelta
+    bis = pacing.sperre(grund="feedback_required")
+    assert bis - datetime.now(timezone.utc) > timedelta(hours=5, minutes=59)
+    pacing.entsperre()
+    pacing.erfolg()                                            # ein Erfolg direkt danach
+    bis2 = pacing.sperre(grund="feedback_required")
+    assert bis2 - datetime.now(timezone.utc) > timedelta(hours=11, minutes=59)   # verdoppelt
+    pacing.entsperre()
+
+
+@pytest.mark.parametrize("art, text", [
+    ("AbortDownloadException", 'Query to https://www.instagram.com/graphql/query responded with "400 Bad Request": '
+                               '{"message":"checkpoint_required","checkpoint_url":"/challenge/"}'),
+    ("LoginRequiredException", "users/search/: {\"message\":\"challenge_required\"}")])
+def test_sicherheitspruefung_sperrt_bis_freigabe(art, text):
+    from datetime import timedelta
+    from instaloader import exceptions as ex
+    with pytest.raises(pacing.Gesperrt, match="Freigabe"):
+        with instagram.fehlerbehandlung():
+            raise getattr(ex, art)(text)
+    assert pacing.gesperrt_bis() - datetime.now(timezone.utc) > timedelta(days=20)
+    pacing.entsperre()

@@ -184,13 +184,21 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     cfg = _cfg()
     flags = _modus_flags(cfg)
     hinweise = []
-    try:
-        d = post_daten or instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"])
-    except instagram.SitzungAbgelaufen:
-        raise                                    # Worker hält an, bis die Anmeldung erneuert ist
-    except instagram.NichtAngemeldet:
-        d = _instagram_ohne_login(shortcode)
-        hinweise.append("ohne Anmeldung gelesen (nur Beschreibung)")
+    d = post_daten
+    oeffentlich = None
+    if d is None and cfg.get("erst_ohne_anmeldung", False):
+        oeffentlich = _oeffentlich_lesen(shortcode)
+        if oeffentlich and _reicht(oeffentlich["caption"]):
+            d = oeffentlich                       # Repo steht schon in der Beschreibung: Zweit-Account schonen
+            hinweise.append("ohne Anmeldung gelesen")
+    if d is None:
+        try:
+            d = instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"])
+        except instagram.SitzungAbgelaufen:
+            raise                                # Worker hält an, bis die Anmeldung erneuert ist
+        except instagram.NichtAngemeldet:
+            d = oeffentlich or _instagram_ohne_login(shortcode)
+            hinweise.append("ohne Anmeldung gelesen (nur Beschreibung)")
     if post_daten is not None and flags["kommentare"] and "kommentar_liste" not in d:
         d["kommentar_liste"] = []
     url = quelle_url or d["url"]
@@ -235,6 +243,19 @@ def _profil_mit_cache(name: str) -> dict:
     p = igapi.profil(name) if igapi.aktiv() else instagram.profil(name)
     db.cache_setze(schluessel, p)
     return p
+
+
+def _oeffentlich_lesen(shortcode: str) -> dict | None:
+    try:
+        return _instagram_ohne_login(shortcode)
+    except RuntimeError as e:
+        db.log(f"{shortcode} ohne Anmeldung nicht lesbar, nehme den Zweit-Account: {e}", "warnung")
+        return None
+
+
+def _reicht(caption: str) -> bool:
+    """Steht ein Repo schon in der öffentlichen Beschreibung (und kein „Link in Bio“)? Dann keine Anmeldung."""
+    return bool(caption) and bool(links.github_repos(caption)) and not LINK_IN_BIO.search(caption)
 
 
 def _instagram_ohne_login(shortcode: str) -> dict:
