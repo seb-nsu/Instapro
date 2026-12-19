@@ -76,36 +76,6 @@ def test_instaloader_feedback_sperrt(art):
     pacing.entsperre()
 
 
-def test_konto_seite_und_kommentare(monkeypatch):
-    monkeypatch.setattr(pacing, "warte", lambda *a, **k: None)
-    gefragt = []
-
-    class Cl:
-        rank_token = "r"
-
-        def private_request(self, pfad, params=None):
-            gefragt.append(pfad)
-            if pfad.startswith("feed/user/"):
-                return {"more_available": True, "next_max_id": "abc", "items": [
-                    {"pk": 11, "id": "11_7", "code": "K1", "media_type": 8, "taken_at": 1765900000,
-                     "user": {"pk": 7, "username": "GitTrend.io"}, "caption": {"text": "github.com/a/b"},
-                     "comment_count": 2, "carousel_media": [
-                         {"image_versions2": {"candidates": [{"url": "klein", "width": 1, "height": 1},
-                                                             {"url": "gross", "width": 9, "height": 9}]}},
-                         {"video_versions": [{"url": "vid", "width": 5, "height": 5}]}]}]}
-            return {"comments": [{"user": {"username": "gittrend.io"}, "text": "Link: github.com/c/d"},
-                                 {"user": {"username": "fan"}, "text": "danke"}]}
-
-    monkeypatch.setattr(igapi, "client", lambda: Cl())
-    posts, weiter = igapi.konto_seite("7")
-    assert weiter == "abc" and gefragt == ["feed/user/7/"]
-    d = posts[0]
-    assert d["shortcode"] == "K1" and d["typ"] == "karussell" and d["autor"] == "gittrend.io"
-    assert d["bilder"] == ["gross"] and d["videos"] == ["vid"] and d["media_id"] == "11"
-    k = igapi.kommentare("11", "gittrend.io", 5)
-    assert [x["vom_autor"] for x in k] == [True, False]
-
-
 def test_instagrapi_clienterror_feedback_sperrt():
     from instagrapi import exceptions as ex
     with pytest.raises(pacing.Gesperrt):

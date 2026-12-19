@@ -313,6 +313,27 @@ def profil_posts(name: str, eingefroren: dict | None = None) -> tuple[Any, Any]:
     return it, pr
 
 
+def iterator_stand(it) -> dict:
+    """Fortsetzungsstand eines Instaloader-Iterators (für `profil_posts(..., eingefroren=...)`)."""
+    return it.freeze()._asdict()
+
+
+def angeheftet(p) -> bool:
+    return bool(_sicher(lambda: p.is_pinned))
+
+
+def konto_post(p, kommentare: int = 0) -> dict:
+    """Ein Post aus `profil_posts` als Dict mit Medien und den ersten Kommentaren.
+
+    Videos und Karussells brauchen eine weitere Anfrage für die Medienlinks, Kommentare ebenfalls."""
+    if p.is_video or p.typename == "GraphSidecar":
+        pacing.warte()
+    with fehlerbehandlung():
+        d = post_zu_dict(p, mit_medien=True)
+    d["kommentar_liste"] = kommentare_von(p, kommentare) if kommentare else []
+    return d
+
+
 def naechster(it) -> Any | None:
     """Nächstes Element eines Instaloader-Iterators mit Pause und Fehlerbehandlung."""
     pacing.warte()

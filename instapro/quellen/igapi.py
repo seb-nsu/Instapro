@@ -1,4 +1,7 @@
-"""instagrapi (Mobil-App-Schnittstelle) mit der Sitzung des Zweit-Accounts, für den Lokal-Finder.
+"""instagrapi (Mobil-App-Schnittstelle) mit der Sitzung des Zweit-Accounts, nur für den Lokal-Finder.
+
+Der GitHub-Finder (einzelne Posts, Bios, ganze Accounts) benutzt sie nicht: dasselbe Cookie zugleich als
+Browser (Instaloader) und als Android-App sieht für Instagram wie ein gestohlenes Cookie aus (19.12.2026).
 
 Instaloader bekommt für Orte und Hashtags nur noch 404 (Test 16.12.2026). instagrapi spricht Instagram wie die
 Android-App an und kann Orte, Orts-Posts, Hashtags, Kontosuche und Profile.
@@ -196,61 +199,6 @@ def profil(name: str) -> dict:
         "business": bool(u.get("is_business")), "kategorie": u.get("category_name") or u.get("category") or "",
         "privat": bool(u.get("is_private")), "beitraege": u.get("media_count"), "stadt": stadt,
     }
-
-
-# ------------------------------------------------------ Accounts lesen ----
-# Für den GitHub-Finder: Eine Anfrage an feed/user liefert rund 30 Posts samt Video- und Bildlinks (auch
-# Karussells). Instaloader brauchte über die Web-Schnittstelle oft eine Zusatzanfrage je Post; das löste am
-# 16.12.2026 bei gittrend.io „feedback_required / Try Again Later“ aus.
-
-def _groesste(kandidaten: list) -> str:
-    gut = [k for k in kandidaten or [] if isinstance(k, dict) and k.get("url")]
-    if not gut:
-        return ""
-    return max(gut, key=lambda k: int(k.get("width") or 0) * int(k.get("height") or 0))["url"]
-
-
-def _medien_links(m: dict) -> tuple[list[str], list[str]]:
-    videos, bilder = [], []
-    for teil in m.get("carousel_media") or [m]:
-        if teil.get("video_versions"):
-            videos.append(_groesste(teil["video_versions"]))
-        else:
-            bilder.append(_groesste((teil.get("image_versions2") or {}).get("candidates")))
-    return [v for v in videos if v], [b for b in bilder if b]
-
-
-def konto_seite(user_id: str, cursor: str | None = None) -> tuple[list[dict], str | None]:
-    """Eine Seite Posts eines Accounts (neueste zuerst). Gibt (posts, nächster_cursor oder None) zurück.
-
-    Jeder Post hat das Format von `instagram.post_zu_dict(mit_medien=True)` plus `media_id`."""
-    daten = _anfrage(lambda cl: cl.private_request(
-        f"feed/user/{int(user_id)}/",
-        params={"max_id": cursor or "", "count": 33, "rank_token": cl.rank_token, "ranked_content": "true"}))
-    posts = []
-    for m in daten.get("items") or []:
-        if not isinstance(m, dict) or not m.get("code"):
-            continue
-        d = instagram.iphone_zu_dict(m)
-        d["autor"] = d["autor"].lower()
-        d["videos"], d["bilder"] = _medien_links(m)
-        d["media_id"] = str(m.get("pk") or m.get("id") or "").split("_")[0]
-        posts.append(d)
-    weiter = daten.get("next_max_id") if daten.get("more_available") else None
-    return posts, (str(weiter) if weiter else None)
-
-
-def kommentare(media_id: str, autor: str, anzahl: int) -> list[dict]:
-    """Die ersten Kommentare eines Posts (eine Anfrage)."""
-    daten = _anfrage(lambda cl: cl.private_request(f"media/{media_id}/comments/",
-                                                   params={"can_support_threading": "true"}))
-    out = []
-    for c in daten.get("comments") or []:
-        name = ((c.get("user") or {}).get("username") or "").lower()
-        out.append({"autor": name, "text": c.get("text") or "", "vom_autor": name == autor.lower()})
-        if len(out) >= anzahl:
-            break
-    return out
 
 
 def diagnose(ort: str) -> list[str]:
