@@ -119,3 +119,25 @@ def test_konto_seite_ueber_instaloader(monkeypatch):
     posts, weiter = instagram.konto_seite("acc", weiter, groesse=3)
     assert [d["shortcode"] for d in posts] == ["C4", "C5"] and weiter is None
     assert profile == [None] and posts[0]["kommentare"] == 2 and posts[0]["_post"].shortcode == "C4"
+
+
+def _beitrag(caption):
+    return {"shortcode": "B1", "url": "https://www.instagram.com/p/B1/", "autor": "pycode.hubb", "typ": "karussell",
+            "caption": caption, "alt_text": "", "kommentar_liste": [], "videos": [], "bilder": []}
+
+
+def test_bio_nur_wenn_der_beitrag_dorthin_zeigt(monkeypatch):
+    monkeypatch.setattr(github_finder, "_cfg", lambda: {"modus": "standard", "ocr": False, "audio": False,
+                                                       "kommentare": 0, "max_posts_pro_lauf": 10})
+    monkeypatch.setattr(speicher.github, "repo_daten", lambda n: None)
+    gefragt = []
+    monkeypatch.setattr(github_finder, "_profil_mit_cache",
+                        lambda n: gefragt.append(n) or {"bio": "", "externer_link": ""})
+    erg = github_finder.instagram_beitrag("B1", post_daten=_beitrag("The Only AI Engineer Roadmap you need"))
+    assert erg.repos == [] and gefragt == []                  # kein Repo, kein Hinweis: keine Anfrage
+    erg = github_finder.instagram_beitrag(
+        "B1", post_daten=_beitrag('6 Python Projects\n\nComment "Python" for Links'))
+    assert gefragt == [] and "Direktnachricht" in " ".join(erg.hinweise)
+    github_finder.instagram_beitrag("B1", post_daten=_beitrag("Repo? Link in Bio"))
+    github_finder.instagram_beitrag("B1", post_daten=_beitrag("Open source on GitHub"))
+    assert gefragt == ["pycode.hubb", "pycode.hubb"]
