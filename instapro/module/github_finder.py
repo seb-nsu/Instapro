@@ -349,7 +349,8 @@ def instagram_account(name: str) -> tuple[Ergebnis, bool]:
         erg.hinweise.append(f"Account nicht gefunden: {e}")
         return erg, True
     if profil_cache[name].get("privat"):
-        erg.hinweise.append("Account ist privat")
+        erg.hinweise.append("Account ist privat, Posts nicht lesbar")   # keine sinnlosen Anfragen
+        return erg, True
 
     def bearbeite(d: dict) -> None:
         nonlocal budget
