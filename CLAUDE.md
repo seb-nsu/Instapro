@@ -21,8 +21,9 @@ Telegram → GitHub Action → Issues im privaten Repo `instatool-eingang`. Pyth
 
 - Das Repo ist öffentlich: `daten/`, Sessions, Datenbank, Tokens nie einchecken.
 - Instagram nur vom PC, mit Zweit-Account. Bei 429/401/„Please wait“ stoppen (`pacing.sperre`), nie umgehen.
+  GitHub-Finder (Beiträge, Bio, ganze Accounts) nur über Instaloader mit der Browser-Kennung des Cookies, nie als App.
   Scrapling nur für einzelne öffentliche Posts ohne Login.
-- instagrapi (`quellen/igapi.py`, Lokal-Finder und ganze Accounts im GitHub-Finder) nur über die gespeicherte sessionid, nie mit Passwort; jede Anfrage über `_anfrage`
+- instagrapi (`quellen/igapi.py`, nur Lokal-Finder) nur über die gespeicherte sessionid, nie mit Passwort; jede Anfrage über `_anfrage`
   (pacing.warte, Obergrenze), Challenge/Feedback/Please wait sperren sofort.
 - HikerAPI (`quellen/hiker.py`) ist bezahlt: jede Anfrage über `_get` (zählt, Obergrenze je Lauf), Schlüssel nur aus `geheim`.
   Bei 401/402/429 den Lauf beenden, nicht wiederholen.

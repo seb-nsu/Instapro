@@ -19,6 +19,7 @@ STANDARD: dict = {
         "modus": "standard",            # schnell | standard | vollstaendig
         "max_posts_pro_lauf": 50,
         "kommentare": 5,
+        "kommentare_immer": False,      # False: Kommentare nur, wenn die Beschreibung kein Repo nennt
         "erst_ohne_anmeldung": False,   # True: Einzelbeiträge erst öffentlich lesen, Zweit-Account nur ohne Repo darin
         "ocr": True,
         "audio": True,
