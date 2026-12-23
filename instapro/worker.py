@@ -55,13 +55,34 @@ def _ist_instagram(a: dict) -> bool:
 
 def naechster_auftrag() -> dict | None:
     offen = db.abfrage("SELECT * FROM auftraege WHERE status = 'wartend' ORDER BY "
-                       "CASE art WHEN 'link' THEN 0 WHEN 'account' THEN 1 ELSE 2 END, aktualisiert, id LIMIT 50")
+                       "CASE art WHEN 'link' THEN 0 WHEN 'account' THEN 1 ELSE 2 END, aktualisiert, id")
     gesperrt = pacing.gesperrt_bis() is not None
+    angemeldet = instagram.session_vorhanden()
     for a in offen:
         if gesperrt and _ist_instagram(a):
             continue
+        if not angemeldet and a["art"] != "lokal" and _ist_instagram(a):
+            continue                       # wartet auf die Anmeldung und läuft danach von selbst weiter
         return a
     return None
+
+
+_UNVOLLSTAENDIG = ("FROM auftraege AS a WHERE a.art = 'link' AND a.status = 'fertig' AND a.ergebnis LIKE ? "
+                   "AND NOT EXISTS (SELECT 1 FROM auftraege AS b WHERE b.art = 'link' AND b.eingabe = a.eingabe "
+                   "AND b.id > a.id)")
+
+
+def unvollstaendige() -> int:
+    """Zahl der Beiträge, von denen ohne Anmeldung nur die Beschreibung gelesen wurde (seitdem nicht neu geteilt)."""
+    return db.eins(f"SELECT COUNT(*) AS n {_UNVOLLSTAENDIG}", (f"%{github_finder.NUR_BESCHREIBUNG}%",))["n"]
+
+
+def unvollstaendige_nachholen() -> int:
+    """Reiht diese Beiträge wieder ein. Sperren, Pausen und Tagesobergrenze gelten wie immer."""
+    ids = [r["id"] for r in db.abfrage(f"SELECT a.id {_UNVOLLSTAENDIG}", (f"%{github_finder.NUR_BESCHREIBUNG}%",))]
+    for i in ids:
+        _setze(i, status="wartend", versuche=0, ergebnis=None, fehler=None)
+    return len(ids)
 
 
 def _setze(a_id: int, **felder) -> None:

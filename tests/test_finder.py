@@ -141,3 +141,34 @@ def test_bio_nur_wenn_der_beitrag_dorthin_zeigt(monkeypatch):
     github_finder.instagram_beitrag("B1", post_daten=_beitrag("Repo? Link in Bio"))
     github_finder.instagram_beitrag("B1", post_daten=_beitrag("Open source on GitHub"))
     assert gefragt == ["pycode.hubb", "pycode.hubb"]
+
+
+def test_karussell_liest_alle_bilder(monkeypatch):
+    import sys
+    import types
+
+    import requests
+    monkeypatch.setattr(github_finder, "_cfg", lambda: {"modus": "standard", "ocr": True, "audio": False,
+                                                       "kommentare": 0, "max_posts_pro_lauf": 10})
+    monkeypatch.setattr(speicher.github, "repo_daten", lambda n: None)
+    monkeypatch.setattr(requests, "get", lambda u, timeout: types.SimpleNamespace(
+        content=u, raise_for_status=lambda: None))
+    ocr = types.SimpleNamespace(lies_bild=lambda b: f"github.com/acc/{b}")
+    monkeypatch.setitem(sys.modules, "instapro.analyse.ocr", ocr)
+    monkeypatch.setattr("instapro.analyse.ocr", ocr, raising=False)
+    d = {**_beitrag("6 Repos, swipe"), "bilder": [f"bild{n}" for n in range(20)]}
+    erg = github_finder.instagram_beitrag("B1", post_daten=d)
+    assert set(erg.repos) == {f"acc/bild{n}" for n in range(20)}
+    assert "acc/bild19" in db.eins("SELECT ocr_text FROM inhalte")["ocr_text"]
+
+
+def test_ohne_anmeldung_bleibt_der_auftrag_wartend():
+    import pytest
+
+    from instapro import worker
+    from instapro.quellen import instagram
+    worker.links_einreihen("https://www.instagram.com/p/B1/")
+    with pytest.raises(instagram.NichtAngemeldet):
+        worker.bearbeite(db.eins("SELECT * FROM auftraege"))
+    assert db.eins("SELECT status, versuche FROM auftraege") == {"status": "wartend", "versuche": 0}
+    assert db.eins("SELECT COUNT(*) AS n FROM inhalte")["n"] == 0

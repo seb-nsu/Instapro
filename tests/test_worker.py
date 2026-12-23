@@ -14,7 +14,40 @@ def test_einreihen_ohne_doppelte():
     assert arten["https://www.instagram.com/gittrend.io/"] == "account"
 
 
+def _anmelden():
+    from instapro import einstellungen
+    from instapro.quellen import instagram
+    cfg = einstellungen.lade()
+    cfg["instagram"]["account"] = "zweit"
+    einstellungen.speichere(cfg)
+    instagram.speichere_session("zweit", {"sessionid": "x"})
+
+
+def test_ohne_anmeldung_warten_instagram_links():
+    worker.links_einreihen("https://www.instagram.com/p/X1/\nhttps://example.org/artikel")
+    a = worker.naechster_auftrag()
+    assert a["eingabe"].startswith("https://example.org")
+    db.ausfuehren("UPDATE auftraege SET status = 'fertig' WHERE id = ?", (a["id"],))
+    assert worker.naechster_auftrag() is None
+    _anmelden()
+    assert worker.naechster_auftrag()["eingabe"].startswith("https://www.instagram.com")
+
+
+def test_unvollstaendige_nachholen():
+    alt = "0 Repo(s); ohne Anmeldung gelesen (nur Beschreibung); Bio nicht lesbar"
+    for code, ergebnis in (("A", alt), ("B", "1 Repo(s)"), ("C", alt)):
+        worker.links_einreihen(f"https://www.instagram.com/p/{code}/")
+        db.ausfuehren("UPDATE auftraege SET status = 'fertig', ergebnis = ? WHERE status = 'wartend'", (ergebnis,))
+    worker.links_einreihen("https://www.instagram.com/p/C/")          # schon neu geteilt: nicht doppelt
+    assert worker.unvollstaendige() == 1
+    assert worker.unvollstaendige_nachholen() == 1
+    assert worker.unvollstaendige() == 0
+    offen = [a["eingabe"] for a in db.abfrage("SELECT eingabe FROM auftraege WHERE status = 'wartend'")]
+    assert sorted(offen) == ["https://www.instagram.com/p/A/", "https://www.instagram.com/p/C/"]
+
+
 def test_sperre_laesst_andere_laufen():
+    _anmelden()
     worker.links_einreihen("https://www.instagram.com/p/X1/\nhttps://example.org/artikel")
     pacing.sperre(30, "test")
     a = worker.naechster_auftrag()
@@ -33,6 +66,7 @@ def test_bearbeite_fehler_und_erneut(monkeypatch):
 
 
 def test_gesperrt_bleibt_wartend(monkeypatch):
+    _anmelden()
     worker.links_einreihen("https://www.instagram.com/p/X1/")
 
     def gesperrt(a):

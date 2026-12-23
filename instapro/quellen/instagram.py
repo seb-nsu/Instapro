@@ -24,8 +24,7 @@ class NichtAngemeldet(RuntimeError):
 class SitzungAbgelaufen(NichtAngemeldet):
     """Die gespeicherte Sitzung gilt nicht mehr (Instagram leitet mit 302 zur Anmeldung um).
 
-    Anders als „gar nicht angemeldet“ gibt es hier keinen Ausweichweg ohne Anmeldung: der Worker hält an,
-    bis die Anmeldung erneuert ist. Keine Sperre, damit die neue Anmeldung sofort geprüft werden kann."""
+    Der Worker hält an, bis die Anmeldung erneuert ist. Keine Sperre, damit die neue Anmeldung sofort geprüft werden kann."""
 
 
 class NichtGefunden(RuntimeError):
@@ -34,6 +33,12 @@ class NichtGefunden(RuntimeError):
 
 def session_datei(name: str):
     return einstellungen.pfad("session", f"{name.lower()}.json")
+
+
+def session_vorhanden() -> bool:
+    """Ist eine Anmeldung gespeichert? Ohne Anfrage an Instagram, sagt also nicht, ob sie noch gilt."""
+    name = einstellungen.lade()["instagram"]["account"]
+    return bool(name) and session_datei(name).exists()
 
 
 def speichere_session(name: str, cookies: dict) -> None:

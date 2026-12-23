@@ -143,6 +143,7 @@ def test_abgelaufene_sitzung_kein_ausweichweg(monkeypatch):
         github_finder.instagram_beitrag("X1")
     assert ohne == []                                          # kein Ausweichen ohne Anmeldung
     worker.links_einreihen("https://www.instagram.com/p/X1/\nhttps://www.instagram.com/p/X2/")
+    monkeypatch.setattr(instagram, "session_vorhanden", lambda: True)
     monkeypatch.setattr(worker, "anderer_worker_aktiv", lambda: False)
     monkeypatch.setattr(worker, "zeitplan", lambda: None)
     aufrufe = []
