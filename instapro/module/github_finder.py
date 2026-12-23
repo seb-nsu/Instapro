@@ -22,6 +22,10 @@ LINK_IN_BIO = re.compile(r"link\s*(in|im|in der|in my)?\s*(bio|profil)|👆|☝�
 # „Comment "Python" for links“: Die Links gibt es nur per Direktnachricht, nicht im Beitrag oder in der Bio.
 NUR_PER_DM = re.compile(r"(comment|kommentier\w*)\s+[\"“'„]?[\w-]+[\"”'“]?\s+(for|to get|und|for the)\b", re.I)
 
+MAX_BILDER = 20            # so viele Bilder kann ein Instagram-Karussell höchstens haben
+# So markierte ältere Ergebnisse stammen aus Läufen ohne Anmeldung: Bilder, Video, Ton und Kommentare fehlen.
+NUR_BESCHREIBUNG = "ohne Anmeldung gelesen (nur Beschreibung)"
+
 
 @dataclass
 class Ergebnis:
@@ -111,7 +115,7 @@ def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder
         return "", ""
     from ..analyse import audio, ocr
     if flags["ocr"]:
-        for b in bilder[:10]:
+        for b in bilder[:MAX_BILDER]:
             try:
                 import requests
                 r = requests.get(b, timeout=30)
@@ -187,21 +191,16 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     flags = _modus_flags(cfg)
     hinweise = []
     d = post_daten
-    oeffentlich = None
     if d is None and cfg.get("erst_ohne_anmeldung", False):
         oeffentlich = _oeffentlich_lesen(shortcode)
         if oeffentlich and _reicht(oeffentlich["caption"]):
             d = oeffentlich                       # Repo steht schon in der Beschreibung: Zweit-Account schonen
             hinweise.append("ohne Anmeldung gelesen")
     if d is None:
-        try:
-            d = instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"],
-                               kommentare_wenn=_kommentare_noetig(cfg))
-        except instagram.SitzungAbgelaufen:
-            raise                                # Worker hält an, bis die Anmeldung erneuert ist
-        except instagram.NichtAngemeldet:
-            d = oeffentlich or _instagram_ohne_login(shortcode)
-            hinweise.append("ohne Anmeldung gelesen (nur Beschreibung)")
+        # Ohne Anmeldung gibt es weder Bilder noch Video, Ton oder Kommentare. NichtAngemeldet deshalb durchreichen:
+        # der Auftrag bleibt wartend, statt nur mit der Beschreibung als fertig zu gelten.
+        d = instagram.post(shortcode, mit_medien=True, kommentare=flags["kommentare"],
+                           kommentare_wenn=_kommentare_noetig(cfg))
     if post_daten is not None and flags["kommentare"] and "kommentar_liste" not in d:
         d["kommentar_liste"] = []
     url = quelle_url or d["url"]

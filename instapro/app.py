@@ -60,6 +60,8 @@ with st.sidebar:
     s = worker.status()["auftraege"]
     st.markdown(f"**Warteschlange:** {s.get('wartend', 0)} wartend · {s.get('laeuft', 0)} läuft · "
                 f"{s.get('fehler', 0)} Fehler")
+    if not session_da and s.get("wartend", 0):
+        st.info("Instagram-Links warten, bis du unter Einstellungen angemeldet bist.")
     if W.aktuell:
         st.caption(f"Arbeitet an: {W.aktuell['eingabe'][:60]}")
     if W.pause.is_set():
@@ -147,6 +149,12 @@ with reiter[1]:
         st.rerun()
     if k[1].button("Erledigte ausblenden"):
         db.ausfuehren("DELETE FROM auftraege WHERE status='fertig' AND issue_nr IS NULL")
+        st.rerun()
+    if (n_unv := worker.unvollstaendige()) and st.button(
+            f"{n_unv} ohne Anmeldung gelesene Beiträge nachholen",
+            help="Von diesen Beiträgen kennt Instapro nur die Beschreibung. Beim Nachholen liest es auch Bilder, "
+                 "Video, Ton und Kommentare, mit den üblichen Pausen."):
+        worker.unvollstaendige_nachholen()
         st.rerun()
     loesch = k[2].number_input("Auftrag Nr. löschen", min_value=0, step=1, value=0)
     if loesch and k[2].button("Löschen"):
@@ -671,8 +679,10 @@ with reiter[6]:
     c = st.columns([2, 1, 1, 1])
     if aw["weg"] == "claude_code":
         _cc = auswerten.claude_programm()
-        (c[0].success(f"Claude Code gefunden: {_cc}") if _cc else
-         c[0].warning("Claude Code nicht gefunden. Es muss installiert und angemeldet sein (Befehl „claude“)."))
+        if _cc:
+            c[0].success(f"Claude Code gefunden: {_cc}")
+        else:
+            c[0].warning("Claude Code nicht gefunden. Es muss installiert und angemeldet sein (Befehl „claude“).")
         c[0].caption("Zählt gegen die Nutzungsgrenzen deines Abos.")
     else:
         ak = c[0].text_input("Anthropic-Schlüssel", type="password",
