@@ -12,6 +12,7 @@ import streamlit as st  # noqa: E402
 
 from instapro import db, einstellungen, export, geheim, links, pacing, worker  # noqa: E402
 from instapro.module import auswerten, lokal, merken  # noqa: E402
+from instapro.quellen import ig_browser  # noqa: E402
 from instapro.module.speicher import FUNDORT_NAMEN  # noqa: E402
 
 st.set_page_config(page_title="Instapro", page_icon="🔎", layout="wide")
@@ -67,14 +68,20 @@ with st.sidebar:
         st.rerun()
     name = cfg["instagram"]["account"]
     session_da = bool(name) and (einstellungen.DATEN / "session" / f"{name}.json").exists()
-    st.markdown(f"**Instagram:** {'@' + name if session_da else 'nicht angemeldet'}")
+    ohne_konto = ig_browser.aktiv()
+    st.markdown("**Instagram:** ohne Konto, im Hintergrund" if ohne_konto else
+                f"**Instagram:** {'@' + name if session_da else 'nicht angemeldet'}")
+    if ohne_konto:
+        st.caption(f"Heute gelesen: {ig_browser.heute()} von {cfg['instagram']['browser_max_pro_tag']} Beiträgen")
+        if ig_bis := ig_browser.gesperrt_bis():
+            st.info(f"Instagram-Beiträge machen weiter ab {zeit(ig_bis.isoformat())}.")
     bis = pacing.gesperrt_bis()
     if bis:
         st.warning(f"Instagram pausiert bis {zeit(bis.isoformat())} (Drosselung). Andere Aufträge laufen weiter.")
     s = worker.status()["auftraege"]
     st.markdown(f"**Warteschlange:** {s.get('wartend', 0)} wartend · {s.get('laeuft', 0)} läuft · "
                 f"{s.get('fehler', 0)} Fehler")
-    if not session_da and s.get("wartend", 0):
+    if not ohne_konto and not session_da and s.get("wartend", 0):
         st.info("Instagram-Links warten, bis du unter Einstellungen angemeldet bist.")
     if W.aktuell:
         st.caption(f"Arbeitet an: {W.aktuell['eingabe'][:60]}")
@@ -530,6 +537,17 @@ with reiter[5]:
 
 with reiter[6]:
     neu_cfg = json.loads(json.dumps(cfg))
+    st.subheader("Instagram: Beiträge lesen")
+    wege = {"browser": "Ohne Konto im Hintergrund (nur einzelne Beiträge)",
+            "konto": "Mit dem Zweit-Account (auch ganze Accounts, Sperrrisiko)"}
+    neu_cfg["instagram"]["weg"] = st.radio("Weg", list(wege), index=list(wege).index(cfg["instagram"]["weg"]),
+                                           format_func=wege.get, label_visibility="collapsed")
+    st.caption("Ohne Konto öffnet Instapro jeden Link unsichtbar und stumm im Browser und liest Beschreibung, Bilder, "
+               "Video und Ton. Verlangt Instagram eine Anmeldung, pausiert es 24 Stunden. Ganze Accounts und "
+               "Lokal-Suchen über Instagram bleiben dabei liegen.")
+    neu_cfg["instagram"]["browser_max_pro_tag"] = st.number_input(
+        "Ohne Konto höchstens so viele Beiträge am Tag", 1, 50, int(cfg["instagram"]["browser_max_pro_tag"]))
+
     st.subheader("1. Instagram (Zweit-Account)")
     st.write("Anmeldung im Browserfenster. Instapro speichert nur die Session, nie das Passwort. "
              "Bitte nie den Hauptaccount verwenden.")

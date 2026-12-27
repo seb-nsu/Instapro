@@ -12,10 +12,11 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .. import db, einstellungen, links, pacing
 from ..links import Ziel
-from ..quellen import instagram, video, web
+from ..quellen import ig_browser, instagram, video, web
 from . import speicher
 
 LINK_IN_BIO = re.compile(r"link\s*(in|im|in der|in my)?\s*(bio|profil)|👆|☝️|🔗\s*bio", re.I)
@@ -106,9 +107,9 @@ def _auszug(text: str, treffer: str) -> str:
     return text[max(0, i - 80): i + len(treffer) + 80].replace("\n", " ")
 
 
-def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder: list[str] = (),
+def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str | Path] = (), bilder: list[str | Path] = (),
                       ytdlp_url: str | None = None) -> tuple[str, str]:
-    """OCR und Whisper über Bilder und Videos. Gibt (ocr_text, transkript) zurück."""
+    """OCR und Whisper über Bilder und Videos (Adressen oder lokale Dateien). Gibt (ocr_text, transkript) zurück."""
     cfg = _cfg()
     ocr_teile, audio_teile = [], []
     if not (flags["ocr"] or flags["audio"]):
@@ -117,10 +118,14 @@ def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder
     if flags["ocr"]:
         for b in bilder[:MAX_BILDER]:
             try:
-                import requests
-                r = requests.get(b, timeout=30)
-                r.raise_for_status()
-                t = ocr.lies_bild(r.content)
+                if isinstance(b, Path):
+                    inhalt = b.read_bytes()
+                else:
+                    import requests
+                    r = requests.get(b, timeout=30)
+                    r.raise_for_status()
+                    inhalt = r.content
+                t = ocr.lies_bild(inhalt)
                 if t:
                     ocr_teile.append(t)
                     s.text(t, "ocr", ocr=True, mindest_stufe=2)
@@ -130,14 +135,22 @@ def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder
     for art, v in quellen:
         with video.temp_ordner() as ordner:
             try:
-                datei = video.lade_direkt(v, ordner / "video.mp4") if art == "direkt" else video.lade_ytdlp(v, ordner)
+                if isinstance(v, Path):
+                    datei = v
+                elif art == "direkt":
+                    datei = video.lade_direkt(v, ordner / "video.mp4")
+                else:
+                    datei = video.lade_ytdlp(v, ordner)
             except Exception as e:  # noqa: BLE001
                 db.log(f"Video nicht ladbar: {e}", "warnung")
                 continue
             if not datei:
                 continue
             if flags["ocr"]:
-                for sek, t in ocr.lies_video(datei, float(cfg["frame_abstand_s"])):
+                abstand = float(cfg["frame_abstand_s"])
+                if isinstance(v, Path):
+                    abstand = min(abstand, 1.0)           # kurze Reels zeigen jeden Namen oft nur eine Sekunde
+                for sek, t in ocr.lies_video(datei, abstand):
                     ocr_teile.append(f"[{sek:.0f}s] {t}")
                     s.text(t, "ocr", ocr=True, zeit_s=sek, mindest_stufe=2)
             if flags["audio"]:
@@ -185,10 +198,22 @@ def _bio(s: Sammler, profil: dict) -> None:
 
 # ---------------------------------------------------------- Einzelbeitrag ----
 
+def instagram_ohne_konto(shortcode: str, *, quelle_url: str | None = None) -> Ergebnis:
+    """Beitrag im Browser ohne Anmeldung lesen (Bilder, Video, Ton, Beschreibung). Der Zweit-Account bleibt außen vor."""
+    with video.temp_ordner() as ordner:
+        d = ig_browser.beitrag(shortcode, ordner)
+        d["kommentar_liste"] = []
+        erg = instagram_beitrag(shortcode, post_daten=d, quelle_url=quelle_url, ohne_konto=True)
+    erg.hinweise.append("ohne Konto im Browser gelesen")
+    return erg
+
+
 def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_cache: dict | None = None,
-                      quelle_url: str | None = None) -> Ergebnis:
+                      quelle_url: str | None = None, ohne_konto: bool = False) -> Ergebnis:
     cfg = _cfg()
     flags = _modus_flags(cfg)
+    if ohne_konto:
+        flags["bio"] = False                      # die Bio fragt Instagram mit dem Zweit-Account ab
     hinweise = []
     d = post_daten
     if d is None and cfg.get("erst_ohne_anmeldung", False):
@@ -214,6 +239,10 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
         s.text(k["text"], fundort, mindest_stufe=1 if k["vom_autor"] else 2)
         andere += s.kurz_links(k["text"], fundort) if k["vom_autor"] else []
         kommentar_text.append(f"{k['autor']}: {k['text']}")
+    if d.get("seitentext"):                       # sichtbarer Text der Seite, enthält auch Kommentare
+        seitentext = _nur_kommentare(d["seitentext"], d.get("caption", ""))
+        s.text(seitentext, "kommentar", mindest_stufe=2)
+        kommentar_text.append(seitentext)
     ocr_text, transkript = _medien_auswerten(s, flags, videos=d.get("videos", []), bilder=d.get("bilder", []))
     if flags["bio"] and d.get("autor") and _bio_lohnt(s, d.get("caption", ""), ocr_text, transkript):
         try:
@@ -237,6 +266,17 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     db.ausfuehren("INSERT OR IGNORE INTO gesehen (plattform, kennung, account, erstellt) VALUES (?, ?, ?, ?)",
                   ("instagram", d.get("shortcode") or shortcode, d.get("autor"), db.jetzt()))
     return Ergebnis(url, repos, hinweise)
+
+
+_BEDIENTEXT = re.compile(r"(gefällt\smir.*|antworten|folgen|like|reply|follow|\d+ (std|min|tag|woche|[hdwm])\w*\.?|•|·)$",
+                         re.I)
+
+
+def _nur_kommentare(seitentext: str, caption: str) -> str:
+    """Sichtbarer Seitentext ohne Beschreibung und Knopftexte."""
+    schon = {z.strip() for z in caption.splitlines()}
+    zeilen = (z.strip() for z in seitentext.replace(caption, "\n").splitlines())
+    return speicher.ohne_kontaktdaten("\n".join(z for z in zeilen if z and z not in schon and not _BEDIENTEXT.match(z)))
 
 
 def _bio_lohnt(s: Sammler, caption: str, *texte: str) -> bool:

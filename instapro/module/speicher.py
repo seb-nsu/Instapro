@@ -64,7 +64,7 @@ def repo_merken(full_name: str, *, inhalt_url: str, fundort: str, stufe: int, pl
             existiert = 1 if daten else 0
         except github.GitHubFehler as e:
             db.log(f"Repo-Prüfung übersprungen: {e}", "warnung")
-    if existiert == 0 and stufe >= 3:
+    if existiert == 0 and (stufe >= 3 or fundort in {"ocr", "audio"}):
         return None                                    # unsicherer Fund und gibt es nicht: verwerfen
     if daten:
         full_name = daten["full_name"].lower()

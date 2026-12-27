@@ -10,7 +10,9 @@ BASIS = Path(os.environ.get("INSTAPRO_HOME", Path(__file__).resolve().parent.par
 DATEN = BASIS / "daten"
 
 STANDARD: dict = {
-    "instagram": {"account": "", "user_agent": ""},   # user_agent: Kennung des Browsers, aus dem das Cookie stammt
+    "instagram": {"account": "", "user_agent": "",    # user_agent: Kennung des Browsers, aus dem das Cookie stammt
+                  "weg": "browser",              # browser (ohne Konto, nur einzelne Beiträge) | konto (Zweit-Account)
+                  "browser_max_pro_tag": 20, "browser_max_video_s": 180},
     "pausen": {"min": 20.0, "max": 45.0, "nach_drosselung_min": 360,
                "max_pro_tag": 150,               # Anfragen mit dem Zweit-Account je Tag (alle Module zusammen)
                "nach_anmeldung_min": 180},       # Ruhezeit nach einer neuen Anmeldung
