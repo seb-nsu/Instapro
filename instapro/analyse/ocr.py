@@ -57,7 +57,7 @@ def lies_video(pfad: Path, abstand_s: float = 1.5, max_bilder: int = 400,
     if not cap.isOpened():
         return []
     fps = cap.get(cv2.CAP_PROP_FPS) or 30.0
-    gesamt = int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
+    gesamt = max(0, int(cap.get(cv2.CAP_PROP_FRAME_COUNT) or 0))      # Mitschnitte (webm) melden teils Unsinn < 0
     schritt = max(1, int(round(fps * abstand_s)))
     out: list[tuple[float, str]] = []
     gesehen: set[str] = set()

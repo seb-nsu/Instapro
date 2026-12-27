@@ -175,6 +175,10 @@ def _gueltig(besitzer: str, repo: str) -> bool:
     return True
 
 
+_PREIS = re.compile(r"\d+(?:[.,]\d+)?[km]?$", re.I)
+_ZEITEN = {"month", "mo", "year", "yr", "week", "day", "hour", "hr", "monat", "jahr", "woche", "tag", "stunde"}
+
+
 def github_repos(text: str, *, ocr: bool = False) -> list[RepoFund]:
     """Findet GitHub-Repos in Text. `ocr=True` erlaubt OCR-Fehler und `besitzer/repo` ohne Domain (Stufe 4)."""
     if not text:
@@ -207,6 +211,8 @@ def github_repos(text: str, *, ocr: bool = False) -> list[RepoFund]:
     if ocr:
         for m in OHNE_DOMAIN_RE.finditer(text):
             b, r = m.group(1), m.group(2)
+            if _PREIS.match(b) and r.lower() in _ZEITEN:
+                continue                                  # „$10K/month“
             if _ZAHLENBRUCH.match(b) or _ZAHLENBRUCH.match(r) or len(r) < 2:
                 continue                                  # 1/2, 24/7 usw.
             if f"{b}/{r}".lower() not in funde:

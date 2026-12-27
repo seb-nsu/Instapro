@@ -12,8 +12,8 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from . import db, einstellungen, links, pacing
-from .module import aufnahmen, github_finder, lokal, merken
-from .quellen import github, instagram
+from .module import github_finder, lokal, merken
+from .quellen import github, ig_browser, instagram
 
 MAX_VERSUCHE = 3
 
@@ -46,42 +46,34 @@ def links_einreihen(text: str, quelle: str = "pc", issue_nr: int | None = None) 
     return n
 
 
-def aufnahme_einreihen(url: str, dateien: list, text: str = "") -> int | None:
-    """Eigene Bildschirmaufnahmen zu einem Instagram-Beitrag auswerten lassen."""
-    return neu("aufnahme", aufnahmen.ablegen(url, dateien, text), "pc")
-
-
-def wartende_beitraege() -> list[str]:
-    """Instagram-Beiträge in der Warteschlange, für die eine Aufnahme den Abruf ersetzen kann."""
-    zeilen = db.abfrage("SELECT eingabe FROM auftraege WHERE art = 'link' AND status = 'wartend' ORDER BY id")
-    return list(dict.fromkeys(z.url for r in zeilen if (z := aufnahmen.beitrag(r["eingabe"]))))
-
-
-def _link_erledigt(url: str, ergebnis: str) -> None:
-    """Der wartende Link zum selben Beitrag ist mit der Aufnahme gelesen und muss Instagram nicht mehr fragen."""
-    kennung = aufnahmen.beitrag(url).kennung
-    for r in db.abfrage("SELECT * FROM auftraege WHERE art = 'link' AND status = 'wartend'"):
-        z = aufnahmen.beitrag(r["eingabe"])
-        if z and z.kennung == kennung:
-            _setze(r["id"], status="fertig", ergebnis=ergebnis, fehler=None)
-            _eingang_abschliessen(r, ergebnis)
-
-
 def _ist_instagram(a: dict) -> bool:
-    if a["art"] == "aufnahme":
-        return False                       # liest nur lokale Dateien
     if a["art"] == "lokal":
         return True
     z = links.erkenne(a["eingabe"])
     return bool(z and z.plattform == "instagram")
 
 
+def _braucht_konto(a: dict) -> bool:
+    if a["art"] == "lokal":
+        return einstellungen.lade()["lokal"].get("quelle", "instagrapi") != "hikerapi"
+    z = links.erkenne(a["eingabe"])
+    return bool(z and z.plattform == "instagram" and z.art == "account")
+
+
 def naechster_auftrag() -> dict | None:
     offen = db.abfrage("SELECT * FROM auftraege WHERE status = 'wartend' ORDER BY "
-                       "CASE art WHEN 'aufnahme' THEN 0 WHEN 'link' THEN 0 WHEN 'account' THEN 1 ELSE 2 END, aktualisiert, id")
+                       "CASE art WHEN 'link' THEN 0 WHEN 'account' THEN 1 ELSE 2 END, aktualisiert, id")
     gesperrt = pacing.gesperrt_bis() is not None
     angemeldet = instagram.session_vorhanden()
+    ohne_konto = ig_browser.aktiv()
+    browser_frei = ohne_konto and ig_browser.gesperrt_bis() is None
     for a in offen:
+        if ohne_konto and _braucht_konto(a):
+            continue                       # ganze Accounts und Lokalsuchen über Instagram bleiben liegen
+        if ohne_konto and a["art"] == "link" and _ist_instagram(a):
+            if gesperrt or not browser_frei:
+                continue
+            return a
         if gesperrt and _ist_instagram(a):
             continue
         if not angemeldet and a["art"] != "lokal" and _ist_instagram(a):
@@ -130,6 +122,11 @@ def bearbeite(a: dict) -> None:
         _setze(a["id"], status="wartend", fehler=str(e), versuche=a["versuche"])
         db.log(str(e), "warnung")
         raise
+    except instagram.NichtGefunden as e:                 # gelöscht oder privat: nicht noch einmal fragen
+        db.log(f"Auftrag {a['id']}: {e}", "warnung")
+        _setze(a["id"], status="fehler", fehler=str(e)[:500])
+        _eingang_abschliessen(a, f"Fehler: {e}")
+        return
     except Exception as e:  # noqa: BLE001
         db.log(f"Auftrag {a['id']} fehlgeschlagen: {e}\n{traceback.format_exc(limit=3)}", "fehler")
         status = "fehler" if a["versuche"] + 1 >= MAX_VERSUCHE else "wartend"
@@ -147,11 +144,6 @@ def bearbeite(a: dict) -> None:
 def _ausfuehren(a: dict) -> tuple[str, bool]:
     if a["art"] == "lokal":
         return lokal.lauf(int(a["eingabe"]))
-    if a["art"] == "aufnahme":
-        erg = aufnahmen.auswerten(a["eingabe"])
-        text = erg.kurz() + _repo_liste(erg.repos)
-        _link_erledigt(a["eingabe"], text)
-        return text, True
     z = links.erkenne(a["eingabe"])
     if z is None:
         raise ValueError("kein Link")
@@ -165,7 +157,8 @@ def _ausfuehren(a: dict) -> tuple[str, bool]:
             erg, fertig = github_finder.video_account(z)
         return erg.kurz() + _repo_liste(erg.repos), fertig
     if z.plattform == "instagram":
-        erg = github_finder.instagram_beitrag(z.kennung, quelle_url=z.url)
+        lesen = github_finder.instagram_ohne_konto if ig_browser.aktiv() else github_finder.instagram_beitrag
+        erg = lesen(z.kennung, quelle_url=z.url)
     elif z.plattform in {"tiktok", "youtube"}:
         erg = github_finder.video_beitrag(z)
     elif z.plattform == "github":

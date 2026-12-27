@@ -19,7 +19,9 @@ Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.
 
 ## Einrichtung (Reiter „Einstellungen“)
 
-1. **Instagram:** Den Namen des Zweit-Accounts eintragen.
+1. **Instagram:** Einzelne Beiträge liest Instapro ohne Konto, unsichtbar und stumm im Hintergrund (mit Microsoft Edge, höchstens 20 am Tag, mit Pausen). Dafür ist nichts einzurichten. Verlangt Instagram eine Anmeldung, pausiert Instapro 24 Stunden.
+
+   Nur für ganze Accounts und den Lokal-Finder über Instagram braucht es den Weg „Mit dem Zweit-Account“. Achtung: Instagram kann das Konto dafür einschränken oder sperren. Dann den Namen des Zweit-Accounts eintragen.
    - Am einfachsten: In Firefox mit dem Zweit-Account bei Instagram angemeldet sein und „Aus Firefox übernehmen“ klicken. Instapro liest nur die Instagram-Cookies und prüft, dass es der eingetragene Account ist; ein anderer Account wird abgelehnt.
    - Sonst „Im Browserfenster anmelden“: Fragt Instagram dort nach einer Bestätigung auf einem anderen Gerät, danach im Fenster die Seite neu laden.
 
@@ -59,7 +61,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 | Reiter | Inhalt |
 |---|---|
 | Übersicht | Zahlen, neueste Repos, Protokoll, „Eingang jetzt abrufen“ |
-| Links einfügen | Links, `@namen` oder Textdatei einreihen, Instagram-Beiträge aus eigenen Bildschirmaufnahmen lesen (ohne Zweit-Account), Warteschlange |
+| Links einfügen | Links, `@namen` oder Textdatei einreihen, Warteschlange |
 | Repos | Gefundene Repos mit Stufe, Fundort, Abgleich mit der Projektlandkarte, Status, Stern-Knopf, CSV |
 | Gemerkt | Volltextsuche über alles Gelesene, Status, Notiz, Kopierknopf; je Beitrag „Nützlich“ (Skills, Prompts, Dokumente, Tools, Repos, Links) und die Ansicht „Nützliches gesammelt“ mit Markdown-Export |
 | Lokal-Finder | Ort, Umkreis, Auswahl, Filter, letzte Suchen, Accounts mit Status und Notiz, CSV |

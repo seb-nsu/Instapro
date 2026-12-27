@@ -163,10 +163,12 @@ def test_karussell_liest_alle_bilder(monkeypatch):
 
 
 def test_ohne_anmeldung_bleibt_der_auftrag_wartend():
+    from instapro import einstellungen
     import pytest
 
     from instapro import worker
     from instapro.quellen import instagram
+    einstellungen.speichere({"instagram": {"weg": "konto"}})
     worker.links_einreihen("https://www.instagram.com/p/B1/")
     with pytest.raises(instagram.NichtAngemeldet):
         worker.bearbeite(db.eins("SELECT * FROM auftraege"))

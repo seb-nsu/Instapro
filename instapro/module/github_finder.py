@@ -16,7 +16,7 @@ from pathlib import Path
 
 from .. import db, einstellungen, links, pacing
 from ..links import Ziel
-from ..quellen import instagram, video, web
+from ..quellen import ig_browser, instagram, video, web
 from . import speicher
 
 LINK_IN_BIO = re.compile(r"link\s*(in|im|in der|in my)?\s*(bio|profil)|👆|☝️|🔗\s*bio", re.I)
@@ -195,10 +195,22 @@ def _bio(s: Sammler, profil: dict) -> None:
 
 # ---------------------------------------------------------- Einzelbeitrag ----
 
+def instagram_ohne_konto(shortcode: str, *, quelle_url: str | None = None) -> Ergebnis:
+    """Beitrag im Browser ohne Anmeldung lesen (Bilder, Video, Ton, Beschreibung). Der Zweit-Account bleibt außen vor."""
+    with video.temp_ordner() as ordner:
+        d = ig_browser.beitrag(shortcode, ordner)
+        d["kommentar_liste"] = []
+        erg = instagram_beitrag(shortcode, post_daten=d, quelle_url=quelle_url, ohne_konto=True)
+    erg.hinweise.append("ohne Konto im Browser gelesen")
+    return erg
+
+
 def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_cache: dict | None = None,
-                      quelle_url: str | None = None) -> Ergebnis:
+                      quelle_url: str | None = None, ohne_konto: bool = False) -> Ergebnis:
     cfg = _cfg()
     flags = _modus_flags(cfg)
+    if ohne_konto:
+        flags["bio"] = False                      # die Bio fragt Instagram mit dem Zweit-Account ab
     hinweise = []
     d = post_daten
     if d is None and cfg.get("erst_ohne_anmeldung", False):
@@ -224,6 +236,10 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
         s.text(k["text"], fundort, mindest_stufe=1 if k["vom_autor"] else 2)
         andere += s.kurz_links(k["text"], fundort) if k["vom_autor"] else []
         kommentar_text.append(f"{k['autor']}: {k['text']}")
+    if d.get("seitentext"):                       # sichtbarer Text der Seite, enthält auch Kommentare
+        seitentext = speicher.ohne_kontaktdaten(d["seitentext"])
+        s.text(seitentext, "kommentar", mindest_stufe=2)
+        kommentar_text.append(seitentext)
     ocr_text, transkript = _medien_auswerten(s, flags, videos=d.get("videos", []), bilder=d.get("bilder", []))
     if flags["bio"] and d.get("autor") and _bio_lohnt(s, d.get("caption", ""), ocr_text, transkript):
         try:

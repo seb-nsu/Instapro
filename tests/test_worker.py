@@ -24,6 +24,8 @@ def _anmelden():
 
 
 def test_ohne_anmeldung_warten_instagram_links():
+    from instapro import einstellungen
+    einstellungen.speichere({"instagram": {"weg": "konto"}})
     worker.links_einreihen("https://www.instagram.com/p/X1/\nhttps://example.org/artikel")
     a = worker.naechster_auftrag()
     assert a["eingabe"].startswith("https://example.org")
