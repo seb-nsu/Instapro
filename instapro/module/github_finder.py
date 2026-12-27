@@ -268,7 +268,7 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     return Ergebnis(url, repos, hinweise)
 
 
-_BEDIENTEXT = re.compile(r"(gefällt mir.*|antworten|folgen|like|reply|follow|\d+ (std|min|tag|woche|[hdwm])\w*\.?|•|·)$",
+_BEDIENTEXT = re.compile(r"(gefällt\smir.*|antworten|folgen|like|reply|follow|\d+ (std|min|tag|woche|[hdwm])\w*\.?|•|·)$",
                          re.I)
 
 

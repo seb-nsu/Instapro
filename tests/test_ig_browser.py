@@ -143,7 +143,7 @@ def test_reel_mit_ton(seite, tmp_path, monkeypatch):
 
 
 def test_seitentext_ohne_beschreibung_und_verlesenes_repo(monkeypatch):
-    text = github_finder._nur_kommentare("dev.one\nFolgen\nTolles Tool\nGefällt mir\nnutzer\nSuper\nAntworten",
+    text = github_finder._nur_kommentare("dev.one\nFolgen\nTolles Tool\nGefällt\xa0mir\nnutzer\nSuper\nAntworten",
                                          "Tolles Tool")
     assert text == "dev.one\nnutzer\nSuper"
     from instapro.module import speicher
