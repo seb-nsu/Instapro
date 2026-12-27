@@ -147,7 +147,10 @@ def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str | Path] = (),
             if not datei:
                 continue
             if flags["ocr"]:
-                for sek, t in ocr.lies_video(datei, float(cfg["frame_abstand_s"])):
+                abstand = float(cfg["frame_abstand_s"])
+                if isinstance(v, Path):
+                    abstand = min(abstand, 1.0)           # kurze Reels zeigen jeden Namen oft nur eine Sekunde
+                for sek, t in ocr.lies_video(datei, abstand):
                     ocr_teile.append(f"[{sek:.0f}s] {t}")
                     s.text(t, "ocr", ocr=True, zeit_s=sek, mindest_stufe=2)
             if flags["audio"]:
@@ -237,7 +240,7 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
         andere += s.kurz_links(k["text"], fundort) if k["vom_autor"] else []
         kommentar_text.append(f"{k['autor']}: {k['text']}")
     if d.get("seitentext"):                       # sichtbarer Text der Seite, enthält auch Kommentare
-        seitentext = speicher.ohne_kontaktdaten(d["seitentext"])
+        seitentext = _nur_kommentare(d["seitentext"], d.get("caption", ""))
         s.text(seitentext, "kommentar", mindest_stufe=2)
         kommentar_text.append(seitentext)
     ocr_text, transkript = _medien_auswerten(s, flags, videos=d.get("videos", []), bilder=d.get("bilder", []))
@@ -263,6 +266,17 @@ def instagram_beitrag(shortcode: str, *, post_daten: dict | None = None, profil_
     db.ausfuehren("INSERT OR IGNORE INTO gesehen (plattform, kennung, account, erstellt) VALUES (?, ?, ?, ?)",
                   ("instagram", d.get("shortcode") or shortcode, d.get("autor"), db.jetzt()))
     return Ergebnis(url, repos, hinweise)
+
+
+_BEDIENTEXT = re.compile(r"(gefällt mir.*|antworten|folgen|like|reply|follow|\d+ (std|min|tag|woche|[hdwm])\w*\.?|•|·)$",
+                         re.I)
+
+
+def _nur_kommentare(seitentext: str, caption: str) -> str:
+    """Sichtbarer Seitentext ohne Beschreibung und Knopftexte."""
+    schon = {z.strip() for z in caption.splitlines()}
+    zeilen = (z.strip() for z in seitentext.replace(caption, "\n").splitlines())
+    return speicher.ohne_kontaktdaten("\n".join(z for z in zeilen if z and z not in schon and not _BEDIENTEXT.match(z)))
 
 
 def _bio_lohnt(s: Sammler, caption: str, *texte: str) -> bool:

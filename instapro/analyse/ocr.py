@@ -64,13 +64,23 @@ def lies_video(pfad: Path, abstand_s: float = 1.5, max_bilder: int = 400,
     letzter = None
     nr = 0
     gelesen = 0
+    sek = naechste = 0.0
     try:
         while gelesen < max_bilder:
             if gesamt:
                 if nr >= gesamt:
                     break
                 cap.set(cv2.CAP_PROP_POS_FRAMES, nr)
-            ok, bild = cap.read()
+                ok, bild = cap.read()
+                sek = nr / fps
+            else:                              # Mitschnitt ohne Bildzahl (Bildrate meldet er falsch): nach Zeit gehen
+                while ok := cap.grab():
+                    sek = cap.get(cv2.CAP_PROP_POS_MSEC) / 1000
+                    if sek >= naechste:
+                        break
+                if ok:
+                    ok, bild = cap.retrieve()
+                    naechste = sek + abstand_s
             if not ok:
                 break
             fa = _fingerabdruck(bild)
@@ -81,12 +91,8 @@ def lies_video(pfad: Path, abstand_s: float = 1.5, max_bilder: int = 400,
                 neu = "\n".join(z for z in text.splitlines() if z not in gesehen)
                 gesehen.update(text.splitlines())
                 if neu.strip():
-                    out.append((round(nr / fps, 1), neu))
+                    out.append((round(sek, 1), neu))
             nr += schritt
-            if not gesamt:                     # ohne Bildzahl: Bilder dazwischen überlesen
-                for _ in range(schritt - 1):
-                    if not cap.grab():
-                        break
     finally:
         cap.release()
     return out

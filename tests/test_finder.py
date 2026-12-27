@@ -150,7 +150,10 @@ def test_karussell_liest_alle_bilder(monkeypatch):
     import requests
     monkeypatch.setattr(github_finder, "_cfg", lambda: {"modus": "standard", "ocr": True, "audio": False,
                                                        "kommentare": 0, "max_posts_pro_lauf": 10})
-    monkeypatch.setattr(speicher.github, "repo_daten", lambda n: None)
+
+    def ungeprueft(n):                                        # GitHub gerade nicht erreichbar: Funde bleiben
+        raise speicher.github.GitHubFehler("Test")
+    monkeypatch.setattr(speicher.github, "repo_daten", ungeprueft)
     monkeypatch.setattr(requests, "get", lambda u, timeout: types.SimpleNamespace(
         content=u, raise_for_status=lambda: None))
     ocr = types.SimpleNamespace(lies_bild=lambda b: f"github.com/acc/{b}")

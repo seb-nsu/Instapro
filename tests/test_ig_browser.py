@@ -118,7 +118,7 @@ def seite(tmp_path, monkeypatch):
     server.shutdown()
 
 
-def test_reel_mit_ton(seite, tmp_path):
+def test_reel_mit_ton(seite, tmp_path, monkeypatch):
     ordner = seite("R1", "<video src=v.webm width=320 loop></video><p>nutzer: github.com/acme/tool</p>"
                          "<h2>Mehr Beiträge von dev.one</h2><p>github.com/fremd/repo</p>")
     _video(ordner / "v.webm")
@@ -136,6 +136,21 @@ def test_reel_mit_ton(seite, tmp_path):
     while (r := cap.read())[0]:
         hell.append(r[1].mean())
     assert min(hell) < 80 and max(hell) > 180
+    from instapro.analyse import ocr
+    monkeypatch.setattr(ocr, "lies_bild", lambda b: "hell" if b.mean() > 128 else "dunkel")
+    texte = ocr.lies_video(d["videos"][0], 0.5)             # Mitschnitte nennen weder Bildrate noch Bildzahl richtig
+    assert [t for _, t in texte] == ["dunkel", "hell"] and 0.8 < texte[1][0] < 2.6
+
+
+def test_seitentext_ohne_beschreibung_und_verlesenes_repo(monkeypatch):
+    text = github_finder._nur_kommentare("dev.one\nFolgen\nTolles Tool\nGefällt mir\nnutzer\nSuper\nAntworten",
+                                         "Tolles Tool")
+    assert text == "dev.one\nnutzer\nSuper"
+    from instapro.module import speicher
+    from instapro.quellen import github
+    monkeypatch.setattr(github, "repo_daten", lambda n: None)
+    assert speicher.repo_merken("thu-haic/openmaic", inhalt_url="x", fundort="ocr", stufe=2) is None
+    assert speicher.repo_merken("a/b", inhalt_url="x", fundort="caption", stufe=2) == "a/b"
 
 
 def test_bilderserie_ohne_vorschauen(seite, tmp_path):
