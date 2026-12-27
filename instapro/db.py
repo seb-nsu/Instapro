@@ -21,7 +21,7 @@ CREATE TABLE IF NOT EXISTS meta (schluessel TEXT PRIMARY KEY, wert TEXT);
 
 CREATE TABLE IF NOT EXISTS auftraege (
     id INTEGER PRIMARY KEY,
-    art TEXT NOT NULL,                 -- link | account | lokal
+    art TEXT NOT NULL,                 -- link | account | lokal | aufnahme
     eingabe TEXT NOT NULL,
     quelle TEXT NOT NULL DEFAULT 'pc', -- pc | telegram | beobachtet
     issue_nr INTEGER,

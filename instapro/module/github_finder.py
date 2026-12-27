@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
+from pathlib import Path
 
 from .. import db, einstellungen, links, pacing
 from ..links import Ziel
@@ -106,9 +107,9 @@ def _auszug(text: str, treffer: str) -> str:
     return text[max(0, i - 80): i + len(treffer) + 80].replace("\n", " ")
 
 
-def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder: list[str] = (),
+def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str | Path] = (), bilder: list[str | Path] = (),
                       ytdlp_url: str | None = None) -> tuple[str, str]:
-    """OCR und Whisper über Bilder und Videos. Gibt (ocr_text, transkript) zurück."""
+    """OCR und Whisper über Bilder und Videos (Adressen oder lokale Dateien). Gibt (ocr_text, transkript) zurück."""
     cfg = _cfg()
     ocr_teile, audio_teile = [], []
     if not (flags["ocr"] or flags["audio"]):
@@ -117,10 +118,14 @@ def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder
     if flags["ocr"]:
         for b in bilder[:MAX_BILDER]:
             try:
-                import requests
-                r = requests.get(b, timeout=30)
-                r.raise_for_status()
-                t = ocr.lies_bild(r.content)
+                if isinstance(b, Path):
+                    inhalt = b.read_bytes()
+                else:
+                    import requests
+                    r = requests.get(b, timeout=30)
+                    r.raise_for_status()
+                    inhalt = r.content
+                t = ocr.lies_bild(inhalt)
                 if t:
                     ocr_teile.append(t)
                     s.text(t, "ocr", ocr=True, mindest_stufe=2)
@@ -130,7 +135,12 @@ def _medien_auswerten(s: Sammler, flags: dict, *, videos: list[str] = (), bilder
     for art, v in quellen:
         with video.temp_ordner() as ordner:
             try:
-                datei = video.lade_direkt(v, ordner / "video.mp4") if art == "direkt" else video.lade_ytdlp(v, ordner)
+                if isinstance(v, Path):
+                    datei = v
+                elif art == "direkt":
+                    datei = video.lade_direkt(v, ordner / "video.mp4")
+                else:
+                    datei = video.lade_ytdlp(v, ordner)
             except Exception as e:  # noqa: BLE001
                 db.log(f"Video nicht ladbar: {e}", "warnung")
                 continue

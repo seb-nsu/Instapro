@@ -11,7 +11,7 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from instapro import db, einstellungen, export, geheim, links, pacing, worker  # noqa: E402
-from instapro.module import auswerten, lokal, merken  # noqa: E402
+from instapro.module import aufnahmen, auswerten, lokal, merken  # noqa: E402
 from instapro.module.speicher import FUNDORT_NAMEN  # noqa: E402
 
 st.set_page_config(page_title="Instapro", page_icon="🔎", layout="wide")
@@ -138,6 +138,54 @@ with reiter[1]:
                     db.ausfuehren("INSERT OR IGNORE INTO beobachtet (plattform, name, aktiv) VALUES (?, ?, 0)",
                                   (z.plattform, z.kennung))
         st.success(f"{n} Aufträge angelegt")
+
+    st.subheader("Instagram-Beitrag aufnehmen")
+    st.write("Ohne Zweit-Account: Du öffnest den Beitrag selbst im Browser und nimmst ihn mit Windows auf. Instapro "
+             "liest nur deine Aufnahme und fragt Instagram dabei nicht ab.")
+    st.markdown("- **Reel:** `Win`+`Umschalt`+`R`, nur das Video markieren, Systemaudio einschalten, einmal "
+                "ablaufen lassen, stoppen.\n"
+                "- **Bilder:** `Win`+`Umschalt`+`S`, je Bild ein Screenshot.")
+
+    @st.fragment(run_every=3 if "aufnahme_seit" in st.session_state else None)
+    def aufnahme() -> None:
+        wartend = worker.wartende_beitraege()
+        wahl = st.selectbox(f"Beitrag ({len(wartend)} warten)", [*wartend, "Anderer Link …"], key="aufnahme_wahl")
+        url = st.text_input("Link zum Beitrag", key="aufnahme_link") if wahl == "Anderer Link …" else wahl
+        if st.button("1. Beitrag im Browser öffnen", key="aufnahme_oeffnen"):
+            if z := aufnahmen.beitrag(url):
+                import time
+                import webbrowser
+                webbrowser.open(z.url)            # Instapro läuft auf diesem PC, also im eigenen Browser
+                st.session_state["aufnahme_seit"] = time.time()
+                st.session_state["aufnahme_url"] = z.url
+                st.rerun()
+            st.error("Das ist kein Link zu einem Instagram-Beitrag oder Reel.")
+        gewaehlt = []
+        if "aufnahme_seit" in st.session_state:
+            url = st.session_state["aufnahme_url"]
+            st.caption(f"Aufnahme für {url}")
+            neue = aufnahmen.neue_dateien(st.session_state["aufnahme_seit"])
+            if not neue:
+                st.info("Warte auf deine Aufnahme. Sie erscheint hier von selbst, sobald Windows sie gespeichert hat.")
+            gewaehlt = [(f.name, f) for f in neue if st.checkbox(f.name, value=True, key=f"aufnahme:{f}")]
+        hoch = st.file_uploader("oder Dateien hierher ziehen", accept_multiple_files=True,
+                                type=[e[1:] for e in sorted(aufnahmen.BILDER | aufnahmen.VIDEOS)],
+                                key=f"aufnahme_dateien_{st.session_state.get('aufnahme_nr', 0)}")
+        text = st.text_area("Beschreibung aus dem Beitrag (freiwillig)", height=80,
+                            key=f"aufnahme_text_{st.session_state.get('aufnahme_nr', 0)}")
+        if st.button("2. Auswerten", type="primary", key="aufnahme_los"):
+            try:
+                worker.aufnahme_einreihen(url, gewaehlt + [(f.name, f.getvalue()) for f in hoch], text)
+            except (OSError, ValueError) as e:
+                st.error(str(e))
+                return
+            st.session_state["aufnahme_nr"] = st.session_state.get("aufnahme_nr", 0) + 1
+            for k in ("aufnahme_seit", "aufnahme_url"):
+                st.session_state.pop(k, None)
+            st.toast("Aufnahme eingereiht. Das Ergebnis erscheint unter „Gemerkt“ und „Repos“.")
+            st.rerun()
+
+    aufnahme()
 
     st.subheader("Warteschlange")
     auftr = db.abfrage("SELECT id, art, eingabe, quelle, status, versuche, fehler, ergebnis, aktualisiert "

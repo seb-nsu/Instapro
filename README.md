@@ -59,7 +59,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 | Reiter | Inhalt |
 |---|---|
 | Übersicht | Zahlen, neueste Repos, Protokoll, „Eingang jetzt abrufen“ |
-| Links einfügen | Links, `@namen` oder Textdatei einreihen, Warteschlange |
+| Links einfügen | Links, `@namen` oder Textdatei einreihen, Instagram-Beiträge aus eigenen Bildschirmaufnahmen lesen (ohne Zweit-Account), Warteschlange |
 | Repos | Gefundene Repos mit Stufe, Fundort, Abgleich mit der Projektlandkarte, Status, Stern-Knopf, CSV |
 | Gemerkt | Volltextsuche über alles Gelesene, Status, Notiz, Kopierknopf; je Beitrag „Nützlich“ (Skills, Prompts, Dokumente, Tools, Repos, Links) und die Ansicht „Nützliches gesammelt“ mit Markdown-Export |
 | Lokal-Finder | Ort, Umkreis, Auswahl, Filter, letzte Suchen, Accounts mit Status und Notiz, CSV |

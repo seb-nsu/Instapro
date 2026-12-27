@@ -27,6 +27,8 @@ Telegram → GitHub Action → Issues im privaten Repo `instatool-eingang`. Pyth
   (pacing.warte, Obergrenze), Challenge/Feedback/Please wait sperren sofort.
 - HikerAPI (`quellen/hiker.py`) ist bezahlt: jede Anfrage über `_get` (zählt, Obergrenze je Lauf), Schlüssel nur aus `geheim`.
   Bei 401/402/429 den Lauf beenden, nicht wiederholen.
+- Aufnahmen (`module/aufnahmen.py`): liest nur Dateien, die der Nutzer selbst aufgenommen hat. Nie Instagram abfragen oder den
+  Browser steuern; „Öffnen“ öffnet genau einen Beitrag auf Klick.
 - Spürnase-Regeln gelten für alles, was über sie läuft: keine Logins, keine Cookies.
 - Telegram-Ausweichweg (`telegram_direkt.py`): nur wenn die Action nicht läuft (Abrechnung, > 4 h alt) holt der PC
   selbst vom Bot; nur die eigene Chat-ID, Bot antwortet nie, Bot-Token nur in `geheim` (`telegram_bot`).

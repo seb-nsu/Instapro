@@ -27,6 +27,7 @@ STANDARD: dict = {
         "whisper_modell": "small",
         "max_video_mb": 200,
     },
+    "aufnahmen": {"ordner": ""},         # zusätzlicher Ordner für eigene Bildschirmaufnahmen
     "lokal": {
         "gemeindearten": ["city", "town"],
         "max_posts_pro_ort": 20,
