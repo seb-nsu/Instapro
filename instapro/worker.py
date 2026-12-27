@@ -264,6 +264,7 @@ class Worker(threading.Thread):
         super().__init__(daemon=True, name="instapro-worker")
         self.halt = threading.Event()
         self.pause = threading.Event()
+        self.pause_grund = ""              # leer = der Nutzer hat „Anhalten“ gedrückt
         self.aktuell: dict | None = None
 
     def run(self) -> None:
@@ -279,7 +280,8 @@ class Worker(threading.Thread):
                         self.aktuell = a
                         try:
                             bearbeite(a)
-                        except instagram.NichtAngemeldet:
+                        except instagram.NichtAngemeldet as e:
+                            self.pause_grund = str(e)
                             self.pause.set()       # erst nach Anmeldung weiter
                         finally:
                             self.aktuell = None

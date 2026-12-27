@@ -51,6 +51,20 @@ def zeit(iso: str | None) -> str:
 
 with st.sidebar:
     st.title("🔎 Instapro")
+    # Die Knöpfe stehen über allem, was kommt und geht. Sonst verschiebt eine neue Statuszeile sie beim
+    # Aktualisieren, und der nächste Klick an derselben Stelle trifft „Anhalten“.
+    if st.button("🔄 Aktualisieren"):
+        st.rerun()
+    if W.pause.is_set():
+        if st.button("▶ Fortsetzen"):
+            W.pause.clear()
+            worker.anhalten(False)
+            st.rerun()
+    elif st.button("⏸ Anhalten"):
+        W.pause_grund = ""
+        W.pause.set()
+        worker.anhalten(True)          # greift sofort, auch mitten in einer laufenden Suche
+        st.rerun()
     name = cfg["instagram"]["account"]
     session_da = bool(name) and (einstellungen.DATEN / "session" / f"{name}.json").exists()
     st.markdown(f"**Instagram:** {'@' + name if session_da else 'nicht angemeldet'}")
@@ -65,17 +79,8 @@ with st.sidebar:
     if W.aktuell:
         st.caption(f"Arbeitet an: {W.aktuell['eingabe'][:60]}")
     if W.pause.is_set():
-        st.error("Angehalten. Laufende Suchen machen beim Fortsetzen an derselben Stelle weiter.")
-        if st.button("▶ Fortsetzen"):
-            W.pause.clear()
-            worker.anhalten(False)
-            st.rerun()
-    elif st.button("⏸ Anhalten"):
-        W.pause.set()
-        worker.anhalten(True)          # greift sofort, auch mitten in einer laufenden Suche
-        st.rerun()
-    if st.button("🔄 Aktualisieren"):
-        st.rerun()
+        st.error(f"Von selbst angehalten: {W.pause_grund}" if W.pause_grund else
+                 "Angehalten. Laufende Suchen machen beim Fortsetzen an derselben Stelle weiter.")
 
 reiter = st.tabs(["Übersicht", "Links einfügen", "Repos", "Gemerkt", "Lokal-Finder", "Accounts", "Einstellungen"])
 
