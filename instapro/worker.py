@@ -12,7 +12,7 @@ import traceback
 from datetime import datetime, timedelta, timezone
 
 from . import db, einstellungen, links, pacing
-from .module import github_finder, lokal, merken
+from .module import github_finder, lokal, merken, vorschlaege
 from .quellen import github, ig_browser, instagram
 
 MAX_VERSUCHE = 3
@@ -187,6 +187,23 @@ def _eingang_abschliessen(a: dict, notiz: str) -> None:
 
 # ------------------------------------------------------- Eingang/Zeitplan ----
 
+def _eingang_aus_issues(repo: str) -> int:
+    from . import telegram_direkt as tgd
+    n, schon = 0, tgd.gesehen()
+    for issue in github.eingang_issues(repo):
+        text = f"{issue['titel']}\n{issue['text']}"
+        ids = tgd.ids_aus(issue["text"])
+        if ids and all(i in schon for i in ids):
+            github.eingang_schliessen(repo, issue["nr"], "Schon direkt vom PC übernommen.")
+            continue
+        if not links.eingaben_aus_text(text):
+            github.eingang_schliessen(repo, issue["nr"], "Kein Link gefunden.")
+            continue
+        n += links_einreihen(text, "telegram", issue["nr"])
+        tgd.merke_gesehen(ids)
+    return n
+
+
 def eingang_abholen() -> int:
     """Holt geteilte Links: aus dem Eingangs-Repo (Issues der Telegram-Action) und, wenn die Action
     nicht läuft, direkt vom Telegram-Bot (Ausweichweg)."""
@@ -194,18 +211,12 @@ def eingang_abholen() -> int:
     repo = einstellungen.lade()["eingang"]["repo"]
     n = 0
     if repo:
-        schon = tgd.gesehen()
-        for issue in github.eingang_issues(repo):
-            text = f"{issue['titel']}\n{issue['text']}"
-            ids = tgd.ids_aus(issue["text"])
-            if ids and all(i in schon for i in ids):
-                github.eingang_schliessen(repo, issue["nr"], "Schon direkt vom PC übernommen.")
-                continue
-            if not links.eingaben_aus_text(text):
-                github.eingang_schliessen(repo, issue["nr"], "Kein Link gefunden.")
-                continue
-            n += links_einreihen(text, "telegram", issue["nr"])
-            tgd.merke_gesehen(ids)
+        try:
+            n += _eingang_aus_issues(repo)
+        except Exception as e:  # noqa: BLE001 - GitHub gestört oder Token abgelaufen: der Bot geht trotzdem
+            if not tgd.aktiv():
+                raise
+            db.log(f"Eingangs-Repo nicht lesbar: {e}", "warnung")
     ausweichen = not repo
     if repo:
         try:
@@ -267,6 +278,9 @@ def zeitplan() -> None:
         if auswerten.ki_bereit() and auswerten.offen(1):
             n, fehler = auswerten.offene_auswerten()
             db.log(f"Gemerkt: {n} Inhalte mit Claude ausgewertet" + (f", {len(fehler)} Fehler" if fehler else ""))
+    if _faellig("vorschlaege_zuletzt", 15) and vorschlaege.offen(1):
+        db.meta_setze("vorschlaege_zuletzt", db.jetzt())
+        vorschlaege.suchen(10)
     if _faellig("aufraeumen_zuletzt", 24 * 60):
         lokal.aufraeumen(int(cfg["datenschutz"]["loeschen_nach_tagen"]))
         from . import sicherung

@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import re
 
+import requests
+
 from .. import db, einstellungen
 from ..links import Ziel, github_repos
 from ..quellen import github, web
@@ -87,13 +89,18 @@ def volltext(i: dict) -> str:
     return "\n\n".join(t for t in teile if t)
 
 
-def uebernehmen(full_name: str) -> None:
-    """Status „übernommen“, Exportdatei für die Landkarte neu schreiben, je nach Einstellung GitHub-Stern."""
+def uebernehmen(full_name: str) -> str:
+    """Stand „übernommen“, Exportdatei für die Landkarte neu schreiben, je nach Einstellung GitHub-Stern.
+
+    Gibt eine Meldung zurück, wenn der Stern nicht geklappt hat (übernommen ist das Repo trotzdem).
+    """
     from .. import export
     db.ausfuehren("UPDATE repos SET status = 'uebernommen' WHERE full_name = ?", (full_name,))
     export.landkarte_datei()
     if einstellungen.lade()["landkarte"]["stern_bei_uebernehmen"]:
         try:
             github.stern(full_name)
-        except github.GitHubFehler as e:
-            db.log(str(e), "warnung")
+        except (github.GitHubFehler, requests.RequestException) as e:
+            db.log(f"{full_name}: {e}", "warnung")
+            return f"{full_name} ist übernommen, aber ohne Stern: {e}"
+    return ""

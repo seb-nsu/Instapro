@@ -27,7 +27,8 @@ import tempfile
 from pathlib import Path
 
 from .. import db, einstellungen, geheim
-from ..links import urls_in
+from ..links import github_repos, urls_in
+from . import speicher
 
 SCHLUESSEL = "anthropic_api_key"
 MODELLE = ["claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"]
@@ -113,7 +114,7 @@ def _dateien(texte: list[str]) -> list[str]:
 def _repos(url: str) -> list[str]:
     return [r["repo"] for r in db.abfrage(
         "SELECT f.repo, MIN(f.stufe) s FROM fundstellen f JOIN repos r ON r.full_name = f.repo "
-        "WHERE f.inhalt_url = ? AND COALESCE(r.existiert, 1) = 1 GROUP BY f.repo ORDER BY s, f.repo", (url,))]
+        "WHERE f.inhalt_url = ? AND f.fundort != 'auswertung' AND COALESCE(r.existiert, 1) = 1 GROUP BY f.repo ORDER BY s, f.repo", (url,))]
 
 
 def regeln(i: dict) -> dict:
@@ -196,6 +197,9 @@ SCHEMA = {
 }
 
 
+_RAHMEN = re.compile(r"<\s*/?\s*beitrag\b[^>]*>?", re.I)
+
+
 def eingabe(i: dict, r: dict | None = None) -> str:
     """Der Text, der an Claude geht (ohne fremde Kommentare)."""
     r = r or regeln(i)
@@ -208,7 +212,8 @@ def eingabe(i: dict, r: dict | None = None) -> str:
             teile.append(f"## {titel}\n{feld}")
     if r["repos"]:
         teile.append("## Bei GitHub geprüfte Repos aus diesem Beitrag\n" + "\n".join(r["repos"]))
-    return "<beitrag>\n" + "\n\n".join(teile) + "\n</beitrag>"
+    # Der Beitrag darf seinen eigenen Rahmen nicht schließen; sonst stünde fremder Text außerhalb des Materials
+    return "<beitrag>\n" + _RAHMEN.sub("‹beitrag›", "\n\n".join(teile)) + "\n</beitrag>"
 
 
 def _client():
@@ -339,7 +344,57 @@ def auswerten(i: dict, modell: str | None = None) -> dict:
                   "ON CONFLICT(inhalt_id) DO UPDATE SET ergebnis = excluded.ergebnis, modell = excluded.modell, "
                   "stand = excluded.stand, erstellt = excluded.erstellt",
                   (i["id"], json.dumps(ergebnis, ensure_ascii=False), modell, i["aktualisiert"], db.jetzt()))
+    try:
+        repos_eintragen(i, ergebnis)
+    except Exception as e:  # noqa: BLE001 - die Auswertung selbst ist gespeichert und bleibt gültig
+        db.log(f"Repos aus der Auswertung von {i['url']} nicht eingetragen: {e}", "warnung")
     return ergebnis
+
+
+# „npx skills add besitzer/repo“, „/plugin marketplace add besitzer/repo“, „gh repo clone besitzer/repo“
+_BEFEHL = re.compile(r"\b(?:add|install|clone|degit)\s+([A-Za-z0-9][\w-]*/[\w.-]+)(?![\w/])")
+
+
+def repos_im_ergebnis(ergebnis: dict) -> dict[str, dict]:
+    """GitHub-Repos, die in der Auswertung stehen: {full_name: {"stufe", "auszug"}}.
+
+    Nie besser als Stufe 3 („prüfen“), denn den Namen hat ein Modell geschrieben. Ohne Domain zählt
+    `besitzer/repo` nur in Name und Fundort (bei Repo-Einträgen Stufe 3, sonst 4) und in Installationsbefehlen.
+    """
+    funde: dict[str, dict] = {}
+
+    def dazu(text: str, auszug: str, ohne_domain: int | None = None) -> None:
+        for f in github_repos(text or "", ocr=ohne_domain is not None):
+            stufe = ohne_domain if f.ohne_domain else 3
+            alt = funde.get(f.full_name)
+            if alt is None or stufe < alt["stufe"]:
+                funde[f.full_name] = {"stufe": stufe, "auszug": auszug}
+
+    for e in ergebnis.get("nuetzlich") or []:
+        name = str(e.get("name") or "")
+        auszug = f"{name}: {e.get('zweck') or ''}"
+        for feld in ("name", "wo"):
+            dazu(str(e.get(feld) or ""), auszug, 3 if e.get("art") == "repo" else 4)
+        for feld in ("zweck", "nutzen", "einbinden"):
+            dazu(str(e.get(feld) or ""), auszug)
+        for m in _BEFEHL.finditer(str(e.get("einbinden") or "")):
+            dazu("https://github.com/" + m.group(1), auszug)
+    for feld in ("zusammenfassung", "koeder", "merken"):
+        dazu(str(ergebnis.get(feld) or ""), str(ergebnis.get(feld) or ""))
+    return funde
+
+
+def repo_eintragen(i: dict, full_name: str, fund: dict) -> str | None:
+    """Ein Repo aus der Auswertung als Fund speichern (Stand „neu“, nie „übernommen“, nie ein Stern)."""
+    im_beitrag = full_name in eingabe(i, {"repos": []}).lower()
+    auszug = speicher.ohne_kontaktdaten(fund["auszug"])
+    return speicher.repo_merken(full_name, inhalt_url=i["url"], fundort="auswertung", stufe=fund["stufe"],
+                                plattform=i.get("plattform") or "", autor=i.get("autor") or "",
+                                auszug=auszug if im_beitrag else f"(Name steht so nicht im Beitrag) {auszug}")
+
+
+def repos_eintragen(i: dict, ergebnis: dict) -> list[str]:
+    return [n for name, fund in repos_im_ergebnis(ergebnis).items() if (n := repo_eintragen(i, name, fund))]
 
 
 def offene_auswerten(max_anzahl: int | None = None, fortschritt=None) -> tuple[int, list[str]]:
@@ -404,6 +459,15 @@ def sammlung() -> list[dict]:
                                                      -len(e["quellen"]), e["name"].lower()))
 
 
+def nur_text(text) -> str:
+    """Text aus Beiträgen oder der Auswertung für die Markdown-Anzeige: keine Bilder, keine versteckten Links, kein HTML.
+
+    Ein eingeschleustes `![](https://…)` würde sonst beim Ansehen eine fremde Adresse aufrufen. Offene
+    https-Adressen bleiben lesbar und klickbar.
+    """
+    return re.sub(r"([\[\]<])", r"\\\1", " ".join(str(text or "").split()))
+
+
 def als_markdown(eintraege: list[dict]) -> str:
     zeilen = ["# Nützliches aus gemerkten Beiträgen", ""]
     for art, titel in ARTEN.items():
@@ -412,10 +476,10 @@ def als_markdown(eintraege: list[dict]) -> str:
             continue
         zeilen += [f"## {titel}", ""]
         for e in gruppe:
-            zeilen.append(f"### {e['name']}")
+            zeilen.append(f"### {nur_text(e['name'])}")
             for f, t in (("zweck", "Was"), ("nutzen", "Wozu"), ("einbinden", "Einbinden"), ("wo", "Wo")):
                 if e.get(f):
-                    zeilen.append(f"- **{t}:** {e[f]}")
+                    zeilen.append(f"- **{t}:** {nur_text(e[f])}")
             zeilen.append("- **Quellen:** " + ", ".join(f"[{q['autor'] or 'Beitrag'}]({q['url']})"
                                                         for q in e["quellen"]))
             zeilen.append("")
