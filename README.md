@@ -109,3 +109,5 @@ werkzeuge\         uv, Python, Browser, Modelle (nicht im Repo)
 .venv\Scripts\python -m pip install pytest
 .venv\Scripts\python -m pytest -q
 ```
+
+Die CI (`.github/workflows/ci.yml`) führt dieselben Prüfungen unter Windows und Ubuntu aus und sucht mit Gitleaks in der ganzen Historie nach Geheimnissen. Dependabot schlägt einmal im Monat gebündelte Updates vor.

@@ -1,0 +1,30 @@
+# Einmal im Monat höchstens zwei gebündelte PRs: einer für Actions, einer für Python-Pakete.
+# Sicherheits-Updates kommen, wenn sie in den Repo-Einstellungen eingeschaltet sind, sofort und auch gebündelt.
+# Nicht erfasst (in installieren.ps1, von Hand anheben): onnxruntime-directml und der Stand der Spürnase;
+# ebenso die Gitleaks-Version samt Prüfsumme in workflows/ci.yml.
+version: 2
+updates:
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      actions:
+        patterns: ["*"]
+      actions-sicherheit:
+        applies-to: security-updates
+        patterns: ["*"]
+  - package-ecosystem: pip
+    directory: /
+    schedule:
+      interval: monthly
+    cooldown:
+      default-days: 7
+    groups:
+      python-pakete:
+        patterns: ["*"]
+      python-sicherheit:
+        applies-to: security-updates
+        patterns: ["*"]
