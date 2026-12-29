@@ -39,7 +39,7 @@ Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.
    - Dem neuen Bot eine beliebige Nachricht schicken.
    - In Instapro das Bot-Token einfügen, „Chat-ID suchen“, deinen Chat wählen und „Eingang einrichten“ klicken.
 
-   Instapro legt dann im Eingangs-Repo den Workflow an und speichert Bot-Token und Chat-ID verschlüsselt als Secrets. Das Bot-Token liegt zusätzlich in der Windows-Anmeldeinformationsverwaltung, damit der PC die Links notfalls selbst holen kann.
+   Instapro legt dann im Eingangs-Repo den Workflow an und speichert Bot-Token und Chat-ID verschlüsselt als Secrets. Das Bot-Token liegt zusätzlich in der Windows-Anmeldeinformationsverwaltung, damit holt der PC die Links selbst. Wer nur diesen Weg nutzt, klickt stattdessen „Nur Ausweichweg auf dem PC speichern“; das Eingangs-Repo braucht es dann nicht.
 
 4. **Auswertung mit Claude (optional):** Standard ist „Claude Code auf diesem PC“: Instapro ruft das installierte und angemeldete Claude Code (`claude -p`) auf, ohne Werkzeuge, ohne MCP und ohne Verlauf. Das läuft über dein Claude-Abo und zählt gegen dessen Nutzungsgrenzen. Ausweichweg ist die Anthropic-API mit Schlüssel von console.anthropic.com (extra bezahlt, je Beitrag grob 1 bis 5 Cent). „Höchstens je Lauf“ begrenzt beides. Ohne Claude zeigt Instapro nur die schnellen Funde (Repos, Links, Dateinamen wie `AGENTS.md`, Kommentar-Köder).
 
@@ -47,13 +47,14 @@ Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.
 
 ```
 Handy: Link teilen → Telegram-Bot
-GitHub Action (alle 3 h, im privaten Repo instatool-eingang): Nachrichten → Issues
-PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues holen → abarbeiten → Issue schließen
+PC (Windows-Aufgabe „Instapro Eingang“, alle 3 h): Links direkt vom Bot holen
+PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Links holen → abarbeiten
+Ersatz: GitHub Action im privaten Repo instatool-eingang, nur von Hand: Nachrichten → Issues → PC
 ```
 
-- **Der PC muss nicht laufen.** Telegram hebt Nachrichten 24 Stunden auf, die Action holt sie alle 3 Stunden ab und legt sie als Issues ab. Die Issues warten, bis der PC an ist.
+- **Der PC muss innerhalb von 24 Stunden einmal laufen.** So lange hebt Telegram Nachrichten auf, danach sind sie weg. Bleibt er länger aus: In `instatool-eingang` unter Actions „Telegram-Eingang“ mindestens einmal am Tag von Hand starten (geht auch am Handy); die Links warten dann als Issues, bis der PC an ist.
 - Bei der Windows-Anmeldung und täglich um 12 Uhr (nachgeholt, falls der PC aus war) arbeitet Instapro alles im Hintergrund ab. Ist die Oberfläche offen, übernimmt das ihr eigener Worker.
-- **Ohne GitHub:** Läuft die Action nicht oder ist GitHub gestört, holt der PC die Links selbst vom Bot. Dafür muss das Bot-Token unter Einstellungen › Telegram auf dem PC gespeichert sein, und der PC muss innerhalb von 24 Stunden einmal abrufen. Damit das auch klappt, wenn die Oberfläche zu ist, legt `eingang-aufgabe.ps1` eine Windows-Aufgabe an, die alle 3 Stunden nur den Eingang holt:
+- **Direkt vom Bot:** Dafür muss das Bot-Token unter Einstellungen › Telegram auf dem PC gespeichert sein. Damit der Abruf auch klappt, wenn die Oberfläche zu ist, legt `eingang-aufgabe.ps1` einmalig eine Windows-Aufgabe an, die alle 3 Stunden nur den Eingang holt:
 
   ```
   powershell -ExecutionPolicy Bypass -File .\eingang-aufgabe.ps1              # anlegen
@@ -61,6 +62,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
   ```
 
   Prüfen: In der Windows-Aufgabenplanung steht „Instapro Eingang“ mit dem letzten Ergebnis `0x0`. In der Übersicht von Instapro steht, wann der Eingang zuletzt abgerufen wurde.
+- **Die GitHub Action hat keinen Zeitplan mehr.** Sie liegt in einem privaten Repo und würde bei jedem Lauf Actions-Minuten kosten. Lief sie in den letzten 4 Stunden erfolgreich, liest der PC nur ihre Issues, sonst fragt er den Bot. Die Übersicht zeigt deshalb dauerhaft einen Hinweis zur Telegram-Action (nicht gestartet oder seit über 4 Stunden nicht gelaufen). Steht dahinter „Bis dahin holt der PC die Links direkt vom Bot“, ist alles in Ordnung.
 - Beobachtete Accounts prüft Instapro einmal am Tag auf neue Posts.
 - **Instagram fragt nur dein PC ab**, nie die Cloud. Zwischen den Anfragen liegen zufällige Pausen. Drosselt Instagram (429, „Please wait“), stoppt Instapro alle Instagram-Aufträge für 30 Minuten, bei Wiederholung länger. Andere Aufträge laufen weiter. Instapro versucht nicht, die Drosselung zu umgehen.
 
@@ -116,7 +118,7 @@ Neue Einträge bekommen den Stand „neu“, vorhandene bleiben, wie sie sind. E
 
 ```
 instapro\          Programm (app.py Oberfläche, worker.py Warteschlange, module\ die drei Teile)
-eingang-action\    Telegram → Issues (Vorlage; der Assistent legt sie im Eingangs-Repo an)
+eingang-action\    Telegram → Issues, Ersatzweg (Vorlage; der Assistent legt sie im Eingangs-Repo an)
 tests\             Prüfungen ohne Netz
 daten\             deine Daten (nicht im Repo)
 werkzeuge\         uv, Python, Browser, Modelle (nicht im Repo)
