@@ -1,4 +1,4 @@
-"""Telegram → GitHub-Issues. Läuft als GitHub Action im privaten Repo `instatool-eingang`, alle 3 Stunden.
+"""Telegram → GitHub-Issues. Läuft als GitHub Action im privaten Repo `instatool-eingang`, nur von Hand.
 
 Nur Standardbibliothek. Der Bot antwortet nie. Nur Nachrichten aus der eigenen Chat-ID werden
 übernommen; alles andere wird verworfen. Erst werden die Issues angelegt, dann die Nachrichten bei

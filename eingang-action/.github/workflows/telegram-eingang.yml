@@ -1,9 +1,9 @@
-# Von Instapro erzeugt. Holt alle 3 Stunden geteilte Links vom Telegram-Bot und legt sie als Issues an.
+# Von Instapro erzeugt. Holt geteilte Links vom Telegram-Bot und legt sie als Issues an.
+# Nur von Hand (Actions → Telegram-Eingang → Run workflow): Ein Zeitplan kostet im privaten Repo Actions-Minuten.
+# Normalerweise holt der PC die Links direkt vom Bot (Instapro: telegram_direkt.py, eingang-aufgabe.ps1).
 # Keine fremden Actions, nur Python aus dem Runner. Rechte: nur Issues schreiben.
 name: Telegram-Eingang
 on:
-  schedule:
-    - cron: "17 */3 * * *"
   workflow_dispatch:
 permissions:
   issues: write
@@ -22,7 +22,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           python3 - <<'PYTHON'
-          """Telegram → GitHub-Issues. Läuft als GitHub Action im privaten Repo `instatool-eingang`, alle 3 Stunden.
+          """Telegram → GitHub-Issues. Läuft als GitHub Action im privaten Repo `instatool-eingang`, nur von Hand.
 
           Nur Standardbibliothek. Der Bot antwortet nie. Nur Nachrichten aus der eigenen Chat-ID werden
           übernommen; alles andere wird verworfen. Erst werden die Issues angelegt, dann die Nachrichten bei

@@ -1,8 +1,7 @@
-"""Ausweichweg für den Telegram-Eingang und Zustand der GitHub Action.
+"""Direktabruf vom Telegram-Bot (früher „Ausweichweg“) und Zustand der GitHub Action.
 
-Normalweg: Die Action im Eingangs-Repo holt alle 3 Stunden die Links vom Bot und legt Issues an.
-Startet GitHub die Action nicht (z. B. wegen Abrechnung oder Ausgabenlimit) oder läuft sie zu lange
-nicht, holt der PC die Links selbst vom Bot. Dafür liegt das Bot-Token zusätzlich in der
+Die Action im Eingangs-Repo (Links → Issues) hat keinen Zeitplan mehr und läuft nur von Hand. Solange sie
+nicht in den letzten MAX_ALTER_H Stunden erfolgreich lief, holt der PC die Links selbst vom Bot. Dafür liegt das Bot-Token zusätzlich in der
 Windows-Anmeldeinformationsverwaltung. Der Bot antwortet nie; nur Nachrichten aus der eigenen
 Chat-ID werden übernommen. Telegram hebt Nachrichten 24 Stunden auf.
 """
@@ -19,7 +18,7 @@ from .quellen import github
 
 BOT = "telegram_bot"
 BILLING_URL = "https://github.com/settings/billing"
-MAX_ALTER_H = 4            # Action läuft alle 3 h; älter als 4 h heißt: sie läuft nicht
+MAX_ALTER_H = 4            # letzter Lauf der Action älter als 4 h: der PC holt selbst
 _TG_RE = re.compile(r"tg:(\d+)")
 _ABRECHNUNG = ("payments have failed", "spending limit", "billing")
 
