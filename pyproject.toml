@@ -4,6 +4,8 @@ version = "0.1.0"
 description = "Instapro: GitHub-Repos und Inhalte aus Instagram, TikTok und YouTube sammeln, lokale Accounts finden"
 requires-python = ">=3.12,<3.13"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 dependencies = [
     "instaloader==4.16.1",
     "instagrapi==3.2.26",
