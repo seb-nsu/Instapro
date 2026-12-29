@@ -49,6 +49,10 @@ def main(argv: list[str] | None = None) -> int:
     w_.add_argument("--url", help="nur diesen Inhalt (neu) auswerten")
     w_.add_argument("--regeln", action="store_true", help="nur die Regel-Funde zeigen, ohne Claude")
     w_.add_argument("--markdown", help="Sammlung als Markdown in diese Datei schreiben")
+    sub.add_parser("eingang", help="nur den Telegram-Eingang holen, nichts abarbeiten (für die Windows-Aufgabe)")
+    n_ = sub.add_parser("nachtrag", help="Repos nachtragen, die nur in Auswertungen stehen (ohne Zusatz: Vorschau)")
+    n_.add_argument("--ausfuehren", action="store_true", help="wirklich eintragen, nach einer Sicherung")
+    n_.add_argument("--auch-texte", action="store_true", help="auch github.com-Namen aus Beschreibung, Bild- und Tontext")
     args = ap.parse_args(argv)
 
     if args.befehl in (None, "start"):
@@ -119,6 +123,31 @@ def main(argv: list[str] | None = None) -> int:
             Path(args.markdown).write_text(auswerten.als_markdown(auswerten.sammlung()), encoding="utf-8")
             print(f"Geschrieben: {args.markdown}")
         return 0
+    if args.befehl == "eingang":
+        if worker.anderer_worker_aktiv():
+            print("Instapro läuft schon und holt den Eingang selbst.")
+            return 0
+        try:
+            print(f"{worker.eingang_abholen()} neue Links")
+        except Exception as e:  # noqa: BLE001
+            db.log(f"Eingang nicht abrufbar: {e}", "warnung")
+            return 1
+        return 0
+    if args.befehl == "nachtrag":
+        from .module import nachtrag
+        def zeigen(k, g, name):
+            print(f"\rPrüfe {k + 1}/{g} …", end="", file=sys.stderr, flush=True)
+        if not args.ausfuehren:
+            with db.auf_kopie():
+                plan = nachtrag.planen(args.auch_texte, zeigen)
+            print("\nVORSCHAU, an deiner Datenbank wurde nichts geändert.\n\n" + nachtrag.bericht(plan))
+            if plan["eintragen"] or plan["kennzeichnen"]:
+                print("\nEintragen mit: instapro nachtrag --ausfuehren" + (" --auch-texte" if args.auch_texte else ""))
+        else:
+            plan, gesichert = nachtrag.ausfuehren(args.auch_texte, zeigen)
+            print("\n" + nachtrag.bericht(plan))
+            print(f"\nErledigt. Sicherung von vorher: {gesichert}" if gesichert else "\nNichts eingetragen.")
+        return 1 if plan["fehler"] else 0
     if args.befehl == "sichern":
         from . import sicherung
         print(sicherung.sichern())

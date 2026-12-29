@@ -6,6 +6,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+import tempfile
 import threading
 import time
 from contextlib import contextmanager
@@ -67,9 +68,12 @@ CREATE TABLE IF NOT EXISTS repos (
     sterne INTEGER, sprache TEXT, lizenz TEXT, topics TEXT,
     archiviert INTEGER, fork INTEGER, letzter_push TEXT,
     existiert INTEGER,                 -- 1 ja, 0 nein, NULL ungeprüft
-    status TEXT NOT NULL DEFAULT 'neu',-- neu | angesehen | uebernommen | verworfen
+    status TEXT NOT NULL DEFAULT 'neu',-- neu | geprueft | uebernommen | verworfen
     fuer_extern INTEGER NOT NULL DEFAULT 0,
-    erstmals TEXT NOT NULL, zuletzt TEXT NOT NULL, geprueft_am TEXT
+    erstmals TEXT NOT NULL, zuletzt TEXT NOT NULL, geprueft_am TEXT,
+    projekt TEXT,                      -- wofür: frei eingetragen, mehrere mit Komma
+    vorschlaege TEXT,                  -- JSON: ähnliche Namen, falls es das Repo nicht gibt; NULL = noch nicht gesucht
+    ersetzt_durch TEXT                 -- vom Nutzer bestätigter richtiger Name
 );
 
 CREATE TABLE IF NOT EXISTS fundstellen (
@@ -78,6 +82,7 @@ CREATE TABLE IF NOT EXISTS fundstellen (
     inhalt_url TEXT NOT NULL,
     plattform TEXT, autor TEXT,
     fundort TEXT NOT NULL,             -- link | caption | kommentar_autor | kommentar | bio | ocr | ocr_ohne_domain | audio | web
+                                       -- | eingang | auswertung
     stufe INTEGER NOT NULL,            -- 1 sicher ... 4 unsicher
     zeit_s REAL, textauszug TEXT,
     erstellt TEXT NOT NULL,
@@ -156,12 +161,16 @@ def jetzt() -> str:
     return datetime.now(timezone.utc).replace(microsecond=0).isoformat()
 
 
+_kopie: Path | None = None              # gesetzt, solange `auf_kopie` läuft
+
+
 def datei() -> Path:
-    return einstellungen.pfad("instapro.db")
+    return _kopie or einstellungen.pfad("instapro.db")
 
 
 # Spalten, die nach der ersten Version dazukamen (bestehende Datenbanken bekommen sie hier)
-NACHTRAEGE = {"lokal_accounts": {"voller_name": "TEXT", "privat": "INTEGER", "stadt": "TEXT"}}
+NACHTRAEGE = {"lokal_accounts": {"voller_name": "TEXT", "privat": "INTEGER", "stadt": "TEXT"},
+              "repos": {"projekt": "TEXT", "vorschlaege": "TEXT", "ersetzt_durch": "TEXT"}}
 
 
 def _nachruesten(con: sqlite3.Connection) -> None:
@@ -169,7 +178,30 @@ def _nachruesten(con: sqlite3.Connection) -> None:
         da = {r[1] for r in con.execute(f"PRAGMA table_info({tabelle})")}
         for name, typ in spalten.items():
             if name not in da:
-                con.execute(f"ALTER TABLE {tabelle} ADD COLUMN {name} {typ}")
+                try:
+                    con.execute(f"ALTER TABLE {tabelle} ADD COLUMN {name} {typ}")
+                except sqlite3.OperationalError as e:      # ein anderer Thread oder Prozess war schneller
+                    if "duplicate column" not in str(e):
+                        raise
+    _stand_umbenennen(con)
+
+
+def _stand_umbenennen(con: sqlite3.Connection) -> None:
+    """Aus „angesehen“ wird „geprüft“. Nur der Name ändert sich; „übernommen“ und Sterne bleiben unberührt.
+
+    Vorher entsteht einmalig eine Sicherung, die nicht mit den täglichen Sicherungen gelöscht wird.
+    """
+    if not con.execute("SELECT 1 FROM repos WHERE status = 'angesehen' LIMIT 1").fetchone():
+        return
+    ziel = datei().parent / "sicherung" / "vor-umstellung-stand.db"
+    if not ziel.exists():
+        ziel.parent.mkdir(parents=True, exist_ok=True)
+        dst = sqlite3.connect(ziel)
+        try:
+            con.backup(dst)
+        finally:
+            dst.close()
+    con.execute("UPDATE repos SET status = 'geprueft' WHERE status = 'angesehen'")
 
 
 def verbindung() -> sqlite3.Connection:
@@ -190,6 +222,29 @@ def schliessen() -> None:
     if con is not None:
         con.close()
         _lokal.con = None
+
+
+@contextmanager
+def auf_kopie() -> Iterator[Path]:
+    """Arbeitet im Block auf einer Wegwerf-Kopie. Die echte Datenbank wird nur lesend geöffnet."""
+    global _kopie
+    echt = datei()
+    schliessen()
+    with tempfile.TemporaryDirectory(prefix="instapro-vorschau-") as ordner:
+        ziel = Path(ordner) / "instapro.db"
+        if echt.exists():
+            src, dst = sqlite3.connect(f"{echt.resolve().as_uri()}?mode=ro", uri=True), sqlite3.connect(ziel)
+            try:
+                src.backup(dst)
+            finally:
+                dst.close()
+                src.close()
+        _kopie = ziel
+        try:
+            yield ziel
+        finally:
+            schliessen()                   # sonst kann Windows den Ordner nicht löschen
+            _kopie = None
 
 
 @contextmanager

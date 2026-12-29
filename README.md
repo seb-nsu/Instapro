@@ -39,7 +39,7 @@ Zum Aktualisieren neuen Code holen (`git pull` oder neue ZIP) und `installieren.
    - Dem neuen Bot eine beliebige Nachricht schicken.
    - In Instapro das Bot-Token einfügen, „Chat-ID suchen“, deinen Chat wählen und „Eingang einrichten“ klicken.
 
-   Instapro legt dann im Eingangs-Repo den Workflow an und speichert Bot-Token und Chat-ID verschlüsselt als Secrets. Auf dem PC bleibt das Bot-Token nicht gespeichert.
+   Instapro legt dann im Eingangs-Repo den Workflow an und speichert Bot-Token und Chat-ID verschlüsselt als Secrets. Das Bot-Token liegt zusätzlich in der Windows-Anmeldeinformationsverwaltung, damit der PC die Links notfalls selbst holen kann.
 
 4. **Auswertung mit Claude (optional):** Standard ist „Claude Code auf diesem PC“: Instapro ruft das installierte und angemeldete Claude Code (`claude -p`) auf, ohne Werkzeuge, ohne MCP und ohne Verlauf. Das läuft über dein Claude-Abo und zählt gegen dessen Nutzungsgrenzen. Ausweichweg ist die Anthropic-API mit Schlüssel von console.anthropic.com (extra bezahlt, je Beitrag grob 1 bis 5 Cent). „Höchstens je Lauf“ begrenzt beides. Ohne Claude zeigt Instapro nur die schnellen Funde (Repos, Links, Dateinamen wie `AGENTS.md`, Kommentar-Köder).
 
@@ -53,6 +53,14 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 
 - **Der PC muss nicht laufen.** Telegram hebt Nachrichten 24 Stunden auf, die Action holt sie alle 3 Stunden ab und legt sie als Issues ab. Die Issues warten, bis der PC an ist.
 - Bei der Windows-Anmeldung und täglich um 12 Uhr (nachgeholt, falls der PC aus war) arbeitet Instapro alles im Hintergrund ab. Ist die Oberfläche offen, übernimmt das ihr eigener Worker.
+- **Ohne GitHub:** Läuft die Action nicht oder ist GitHub gestört, holt der PC die Links selbst vom Bot. Dafür muss das Bot-Token unter Einstellungen › Telegram auf dem PC gespeichert sein, und der PC muss innerhalb von 24 Stunden einmal abrufen. Damit das auch klappt, wenn die Oberfläche zu ist, legt `eingang-aufgabe.ps1` eine Windows-Aufgabe an, die alle 3 Stunden nur den Eingang holt:
+
+  ```
+  powershell -ExecutionPolicy Bypass -File .\eingang-aufgabe.ps1              # anlegen
+  powershell -ExecutionPolicy Bypass -File .\eingang-aufgabe.ps1 -Entfernen   # wieder löschen
+  ```
+
+  Prüfen: In der Windows-Aufgabenplanung steht „Instapro Eingang“ mit dem letzten Ergebnis `0x0`. In der Übersicht von Instapro steht, wann der Eingang zuletzt abgerufen wurde.
 - Beobachtete Accounts prüft Instapro einmal am Tag auf neue Posts.
 - **Instagram fragt nur dein PC ab**, nie die Cloud. Zwischen den Anfragen liegen zufällige Pausen. Drosselt Instagram (429, „Please wait“), stoppt Instapro alle Instagram-Aufträge für 30 Minuten, bei Wiederholung länger. Andere Aufträge laufen weiter. Instapro versucht nicht, die Drosselung zu umgehen.
 
@@ -62,7 +70,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 |---|---|
 | Übersicht | Zahlen, neueste Repos, Protokoll, „Eingang jetzt abrufen“ |
 | Links einfügen | Links, `@namen` oder Textdatei einreihen, Warteschlange |
-| Repos | Gefundene Repos mit Stufe, Fundort, Abgleich mit der Projektlandkarte, Status, Stern-Knopf, CSV |
+| Repos | Gefundene Repos mit Stand (neu, geprüft, übernommen, verworfen), Projekt, Stufe, Fundort, Abgleich mit der Projektlandkarte, Stern-Knopf, CSV; darunter „Nicht gefundene Namen“ mit ähnlichen Namen zur Auswahl |
 | Gemerkt | Volltextsuche über alles Gelesene, Status, Notiz, Kopierknopf; je Beitrag „Nützlich“ (Skills, Prompts, Dokumente, Tools, Repos, Links) und die Ansicht „Nützliches gesammelt“ mit Markdown-Export |
 | Lokal-Finder | Ort, Umkreis, Auswahl, Filter, letzte Suchen, Accounts mit Status und Notiz, CSV |
 | Accounts | Beobachtete Accounts, Stand des Archivs |
@@ -71,8 +79,19 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 **Stufen der Repo-Funde:**
 - 1: sicherer Link
 - 2: `github.com/…` als Text, Bio oder Kommentar
-- 3: aus Bild- oder Tontext, bitte prüfen
+- 3: aus Bild- oder Tontext oder aus der Claude-Auswertung, bitte prüfen
 - 4: `besitzer/repo` ohne Domain, nur behalten, wenn es das Repo gibt
+
+**Nicht gefundene Namen:** Gibt es einen gelesenen Namen bei GitHub nicht, bleibt er trotzdem stehen. Instapro sucht ähnliche Namen und zeigt sie unter der Repo-Tabelle. Ersetzt wird erst, wenn du „Das ist es“ klickst.
+
+**Repos nachtragen:** Repos, die nur in älteren Auswertungen stehen, trägst du einmal nach. In PowerShell im Instapro-Ordner:
+
+```
+.venv\Scripts\instapro.exe nachtrag                 # Vorschau, ändert nichts
+.venv\Scripts\instapro.exe nachtrag --ausfuehren    # sichert die Datenbank und trägt ein
+```
+
+Neue Einträge bekommen den Stand „neu“, vorhandene bleiben, wie sie sind. Es wird kein Stern gesetzt. Bricht GitHub wegen zu vieler Anfragen ab, den Befehl später noch einmal starten. Mit `--auch-texte` kommen auch verlesene `github.com/…`-Namen aus Beschreibung, Bild- und Tontext dazu.
 
 **Projektlandkarte:** Setzt du ein Repo auf „übernommen“, schreibt Instapro es nach `daten\landkarte_funde.json` (Format `{"quelle": "Instapro", "funde": [{"full_name", "beschreibung", "sprache", …}]}`). Die Datei wird bei jedem „übernommen“ und beim täglichen 12-Uhr-Lauf neu geschrieben und enthält alle übernommenen Repos. In die Landkarte kommt sie mit `.\aktualisieren.ps1 -Funde E:\Claude\Instapro\daten\landkarte_funde.json` im Landkarten-Ordner; der fertige Befehl steht unter Einstellungen → Projektlandkarte. Doppelte legt die Landkarte nicht an. Wahlweise setzt „übernommen“ zusätzlich einen GitHub-Stern. Für `extern.json` markierte Repos bekommen einen fertigen Befehl `landkarte.py --extern-neu …` zum Kopieren. Instapro schreibt nie selbst in die Landkarte.
 
@@ -86,7 +105,7 @@ PC (bei Anmeldung, täglich 12 Uhr, solange die Oberfläche offen ist): Issues h
 ## Sicherheit und Datenschutz
 
 - Alles Veränderliche liegt in `daten\`: Datenbank, Instagram-Session, Sicherungen und Einstellungen. Der Ordner steht in `.gitignore` und landet nie im öffentlichen Repo. Den Instapro-Ordner nicht in OneDrive legen. BitLocker für das Laufwerk wird empfohlen.
-- GitHub-Token in der Windows-Anmeldeinformationsverwaltung, Bot-Token nur als Secret im privaten Eingangs-Repo. Tokens und Cookies werden im Protokoll geschwärzt.
+- GitHub-Token in der Windows-Anmeldeinformationsverwaltung, Bot-Token dort und als Secret im privaten Eingangs-Repo. Tokens und Cookies werden im Protokoll geschwärzt.
 - Gefundene Repos, Skripte und Prompts werden **nie ausgeführt**, nur angezeigt.
 - Die Claude-Auswertung schickt nur Titel, Beschreibung, Bild- und Tontext, Webtext und die Kommentare des Autors selbst an Claude, keine Namen anderer Kommentierender. Sie läuft nur auf Knopfdruck, außer „automatisch“ ist eingeschaltet.
 - Der Bot nimmt nur Nachrichten aus deinem Chat an, alle anderen werden verworfen. Influencer-Daten gehen nie über Telegram, die Eingangs-Issues nennen beim Schließen nur Repo-Links.

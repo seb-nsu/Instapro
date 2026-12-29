@@ -55,3 +55,113 @@ def test_abgelaufene_anmeldung_nennt_den_grund(oberflaeche, monkeypatch):
     assert w.pause.is_set()
     at.run()
     assert "Von selbst angehalten: Sitzung abgelaufen" in at.sidebar.error[0].value
+
+
+# ----------------------------------------------- Zustände der Oberfläche ----
+
+@pytest.fixture
+def ohne_karte(monkeypatch):
+    from instapro import landkarte
+    monkeypatch.setattr(landkarte, "bestand", lambda *a, **k: {})
+
+
+def _repo(name, **felder):
+    from instapro import db
+    from instapro.module import speicher
+    speicher.repo_merken(name, inhalt_url="https://www.instagram.com/p/A1/", fundort="link", stufe=1, pruefen=False)
+    for k, v in felder.items():
+        db.ausfuehren(f"UPDATE repos SET {k} = ? WHERE full_name = ?", (v, name))
+
+
+def _tabelle(at):
+    """Zeilen der Repo-Tabelle (Editor-Tabellen kennt AppTest nur als DataFrame)."""
+    return next((d.value for d in at.tabs[2].dataframe if "stand" in d.value.columns), None)
+
+
+def _texte(liste):
+    return " ".join(e.value for e in liste)
+
+
+def test_leer_sagt_was_zu_tun_ist(oberflaeche):
+    _, at = oberflaeche
+    at.run()
+    assert not at.exception
+    assert "Noch keine Repos" in _texte(at.tabs[0].info) and "Noch keine Repos" in _texte(at.tabs[2].info)
+    assert "Noch nichts gemerkt" in _texte(at.tabs[3].info)
+    at.tabs[1].text_area[0].set_value("nur Text ohne Link").run()
+    next(b for b in at.tabs[1].button if b.label == "Einreihen").click().run()
+    assert "Kein Link" in _texte(at.tabs[1].warning)
+    assert at.tabs[1].text_area[0].value == "nur Text ohne Link"        # Eingabe bleibt stehen
+
+
+def test_filter_nach_stand_und_projekt(oberflaeche, ohne_karte):
+    _repo("a/eins", projekt="Alpha, Beta")
+    _repo("a/zwei", status="geprueft")
+    _repo("a/drei", status="verworfen", projekt="Alpha")
+    _, at = oberflaeche
+    at.run()
+    assert not at.exception
+
+    def namen():
+        t = _tabelle(at)
+        return set() if t is None else {r.rsplit("/", 1)[1] for r in t["repo"]}
+    assert namen() == {"eins", "zwei"}
+    stand = next(m for m in at.tabs[2].multiselect if m.label == "Stand")
+    projekt = next(m for m in at.tabs[2].multiselect if m.label == "Projekt")
+    assert stand.options == ["neu", "geprüft", "übernommen", "verworfen"]
+    assert projekt.options == ["(ohne Projekt)", "Alpha", "Beta"]
+    projekt.set_value(["Alpha"]).run()
+    assert namen() == {"eins"}
+    next(m for m in at.tabs[2].multiselect if m.label == "Stand").set_value(["neu", "verworfen"]).run()
+    assert namen() == {"eins", "drei"}
+    next(m for m in at.tabs[2].multiselect if m.label == "Projekt").set_value(["(ohne Projekt)"]).run()
+    assert namen() == set() and "Kein Repo passt" in _texte(at.tabs[2].info)
+
+
+def test_verlesener_name_mit_vorschlag(oberflaeche, ohne_karte, monkeypatch):
+    import json
+    from instapro import db
+    from instapro.module import vorschlaege
+    _repo("a/verlesen", existiert=0, vorschlaege=json.dumps(
+        [{"full_name": "A/Richtig", "beschreibung": "x", "sterne": 3, "aehnlich": 0.9}]))
+    _, at = oberflaeche
+    at.run()
+    assert not at.exception and _tabelle(at) is None
+
+    def kaputt(*a):
+        raise RuntimeError("GitHub weg")
+    monkeypatch.setattr(vorschlaege, "annehmen", kaputt)
+    next(b for b in at.tabs[2].button if b.label == "Das ist es").click().run()
+    assert not at.exception and "GitHub weg" in _texte(at.tabs[2].error)
+    next(b for b in at.tabs[2].button if b.label == "Verwerfen").click().run()
+    assert db.eins("SELECT status FROM repos")["status"] == "verworfen" and vorschlaege.liste() == []
+
+
+def test_landkarte_nicht_erreichbar_bremst_nicht_jeden_klick(monkeypatch, tmp_path):
+    from instapro import einstellungen, landkarte
+    from instapro.quellen import github
+    einstellungen.speichere({"landkarte": {"pfad": str(tmp_path / "fehlt")}})
+    aufrufe = []
+
+    def weg(*a, **k):
+        aufrufe.append(1)
+        raise github.requests.ConnectionError("kein Netz")
+    monkeypatch.setattr(github, "anfrage", weg)
+    assert landkarte.bestand() == {} and landkarte.bestand() == {}
+    assert len(aufrufe) == 1 and "kein Netz" in landkarte.fehler()
+    monkeypatch.setattr(landkarte, "_lies", lambda datei: {"repos": {"A/B": {}}} if datei == "eingang.json" else {})
+    assert landkarte.bestand(neu_laden=True) == {"a/b": "Eingang: neu"} and landkarte.fehler() == ""
+
+
+def test_viele_beitraege_seitenweise(oberflaeche):
+    from instapro.module import speicher
+    for n in range(35):
+        speicher.inhalt_speichern({"url": f"https://x.test/{n}", "plattform": "web", "titel": f"T{n}"})
+    _, at = oberflaeche
+    at.run()
+
+    def beitraege():
+        return sum(1 for b in at.tabs[3].button if b.key and b.key.startswith("sp"))
+    assert not at.exception and beitraege() == 30
+    next(n for n in at.tabs[3].number_input if n.label.startswith("Seite")).set_value(2).run()
+    assert beitraege() == 5

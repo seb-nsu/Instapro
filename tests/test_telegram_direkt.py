@@ -125,3 +125,28 @@ def test_token_nicht_im_fehler(monkeypatch):
         assert "AAAA" not in str(e)
     else:
         raise AssertionError
+
+
+def _direkt_an(monkeypatch, bot: bool):
+    monkeypatch.setattr(geheim, "hole", lambda name: "123456:" + "A" * 30 if bot and name == tgd.BOT else "")
+    cfg = einstellungen.lade()
+    cfg["eingang"].update(repo="a/eingang", chat_id="42")
+    einstellungen.speichere(cfg)
+
+    def weg(*a, **k):
+        raise github.requests.ConnectionError("GitHub nicht erreichbar")
+    monkeypatch.setattr(github, "anfrage", weg)
+
+
+def test_github_ganz_weg_der_bot_wird_trotzdem_abgefragt(monkeypatch):
+    _direkt_an(monkeypatch, bot=True)
+    monkeypatch.setattr(tgd, "abholen", lambda einreihen: einreihen("https://github.com/c/d"))
+    assert worker.eingang_abholen() == 1
+    assert db.eins("SELECT eingabe FROM auftraege")["eingabe"] == "https://github.com/c/d"
+
+
+def test_github_weg_ohne_ausweichweg_meldet_den_fehler(monkeypatch):
+    import pytest
+    _direkt_an(monkeypatch, bot=False)
+    with pytest.raises(github.requests.ConnectionError):
+        worker.eingang_abholen()

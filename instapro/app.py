@@ -1,6 +1,7 @@
 """Oberfläche (Streamlit, nur auf diesem PC unter http://127.0.0.1:8517)."""
 from __future__ import annotations
 
+import hashlib
 import json
 import sys
 from pathlib import Path
@@ -11,13 +12,12 @@ import pandas as pd  # noqa: E402
 import streamlit as st  # noqa: E402
 
 from instapro import db, einstellungen, export, geheim, links, pacing, worker  # noqa: E402
-from instapro.module import auswerten, lokal, merken  # noqa: E402
+from instapro.module import auswerten, lokal, merken, vorschlaege  # noqa: E402
 from instapro.quellen import ig_browser  # noqa: E402
-from instapro.module.speicher import FUNDORT_NAMEN  # noqa: E402
+from instapro.module.speicher import FUNDORT_NAMEN, REPO_STATUS  # noqa: E402
 
 st.set_page_config(page_title="Instapro", page_icon="🔎", layout="wide")
 
-REPO_STATUS = {"neu": "neu", "angesehen": "angesehen", "uebernommen": "übernommen", "verworfen": "verworfen"}
 INHALT_STATUS = ["neu", "gelesen", "wichtig", "erledigt"]
 ACCOUNT_STATUS = ["neu", "interessant", "kontaktiert", "uninteressant"]
 STUFEN = {1: "1 sicher (Link)", 2: "2 wahrscheinlich", 3: "3 prüfen", 4: "4 unsicher"}
@@ -37,6 +37,15 @@ cfg = einstellungen.lade()
 def speichern(neu: dict) -> None:
     einstellungen.speichere(neu)
     st.toast("Gespeichert")
+
+
+def tabelle_schluessel(name: str, zeilen: list[str]) -> str:
+    """Neuer Schlüssel, sobald andere Zeilen zu sehen sind.
+
+    Streamlit merkt sich Änderungen in einer Tabelle nach Zeilennummer. Mit festem Schlüssel rutschen sie nach einem
+    Filterwechsel oder neuen Funden auf ein anderes Repo, und „übernommen“ setzt den Stern beim falschen.
+    """
+    return f"{name}_{hashlib.sha1(chr(10).join(zeilen).encode()).hexdigest()[:12]}"
 
 
 def zeit(iso: str | None) -> str:
@@ -113,7 +122,9 @@ with reiter[0]:
             st.link_button("GitHub-Abrechnung öffnen", _tgd.BILLING_URL)
     if (cfg["eingang"]["repo"] or _tgd.aktiv()) and st.button("Eingang jetzt abrufen"):
         try:
-            st.success(f"{worker.eingang_abholen()} neue Links")
+            with st.spinner("Hole Links aus dem Eingang …"):
+                n_neu = worker.eingang_abholen()
+            st.success(f"{n_neu} neue Links")
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
     st.subheader("Neueste Repos")
@@ -122,9 +133,14 @@ with reiter[0]:
     if neueste:
         st.dataframe(pd.DataFrame(neueste), hide_index=True, width="stretch",
                      column_config={"url": st.column_config.LinkColumn("Link")})
+    else:
+        st.info("Noch keine Repos. Füge unter „Links einfügen“ Links ein oder teile sie am Handy mit deinem Bot.")
     with st.expander("Protokoll"):
-        st.dataframe(pd.DataFrame(db.abfrage("SELECT zeit, stufe, text FROM protokoll ORDER BY id DESC LIMIT 200")),
-                     hide_index=True, width="stretch")
+        protokoll = db.abfrage("SELECT zeit, stufe, text FROM protokoll ORDER BY id DESC LIMIT 200")
+        if protokoll:
+            st.dataframe(pd.DataFrame(protokoll), hide_index=True, width="stretch")
+        else:
+            st.caption("Noch keine Einträge.")
 
 # --------------------------------------------------------- Links einfügen ----
 
@@ -144,7 +160,12 @@ with reiter[1]:
                 if z and z.art == "account":
                     db.ausfuehren("INSERT OR IGNORE INTO beobachtet (plattform, name, aktiv) VALUES (?, ?, 0)",
                                   (z.plattform, z.kennung))
-        st.success(f"{n} Aufträge angelegt")
+        if n:
+            st.success(f"{n} Aufträge angelegt")
+        elif links.eingaben_aus_text(inhalt):
+            st.info("Nichts Neues: Diese Links stehen schon in der Warteschlange.")
+        else:
+            st.warning("Kein Link und kein @name gefunden. Links brauchen https:// am Anfang.")
 
     st.subheader("Warteschlange")
     auftr = db.abfrage("SELECT id, art, eingabe, quelle, status, versuche, fehler, ergebnis, aktualisiert "
@@ -155,6 +176,8 @@ with reiter[1]:
         df["aktualisiert"] = df["aktualisiert"].map(zeit)
         st.dataframe(df, hide_index=True, width="stretch",
                      column_config={"eingabe": st.column_config.LinkColumn("Eingabe")})
+    else:
+        st.caption("Die Warteschlange ist leer.")
     k = st.columns(3)
     if k[0].button("Fehlgeschlagene erneut versuchen"):
         db.ausfuehren("UPDATE auftraege SET status='wartend', versuche=0 WHERE status='fehler'")
@@ -177,18 +200,27 @@ with reiter[1]:
 
 with reiter[2]:
     from instapro import landkarte
-    f = st.columns([2, 2, 2, 2])
+    f = st.columns([2, 2, 2, 2, 2])
     such = f[0].text_input("Suche", key="repo_such")
-    stati = f[1].multiselect("Status", list(REPO_STATUS), default=["neu", "angesehen"],
+    stati = f[1].multiselect("Stand", list(REPO_STATUS), default=["neu", "geprueft"],
                              format_func=REPO_STATUS.get)
     max_stufe = f[2].select_slider("Höchstens Stufe", options=[1, 2, 3, 4], value=3, format_func=STUFEN.get)
     account = f[3].text_input("Nur von Account")
+    projekte = sorted({p.strip() for r in db.abfrage("SELECT DISTINCT projekt FROM repos WHERE projekt IS NOT NULL")
+                       for p in r["projekt"].split(",") if p.strip()}, key=str.lower)
+    OHNE = "(ohne Projekt)"
+    nur_projekt = f[4].multiselect("Projekt", [OHNE, *projekte], placeholder="alle")
     zeilen = db.abfrage(
         "SELECT r.*, MIN(f.stufe) AS stufe, GROUP_CONCAT(DISTINCT f.fundort) AS fundorte, "
         "GROUP_CONCAT(DISTINCT f.autor) AS accounts, COUNT(DISTINCT f.inhalt_url) AS beitraege "
         "FROM repos r JOIN fundstellen f ON f.repo = r.full_name WHERE r.existiert IS NOT 0 "
         "GROUP BY r.full_name ORDER BY r.erstmals DESC")
-    bestand = landkarte.bestand() if zeilen else {}
+    with st.spinner("Gleiche mit der Projektlandkarte ab …"):
+        bestand = landkarte.bestand() if zeilen else {}
+    if zeilen and landkarte.fehler():
+        st.caption(f"Die Spalte „landkarte“ ist gerade leer, der Abgleich ging nicht: {landkarte.fehler()}")
+    for m in st.session_state.pop("repo_meldungen", []):
+        st.warning(m)
     gefiltert = []
     for r in zeilen:
         if stati and r["status"] not in stati or r["stufe"] > max_stufe:
@@ -197,57 +229,76 @@ with reiter[2]:
             continue
         if such and such.lower() not in f"{r['full_name']} {r['beschreibung']} {r['topics']}".lower():
             continue
+        if nur_projekt and not {p.strip() for p in (r["projekt"] or OHNE).split(",")} & set(nur_projekt):
+            continue
         gefiltert.append({
             "wählen": False, "repo": r["url"] or f"https://github.com/{r['full_name']}",
+            "stand": r["status"], "projekt": r["projekt"] or "",
             "beschreibung": r["beschreibung"], "sterne": r["sterne"], "sprache": r["sprache"],
             "lizenz": r["lizenz"], "push": (r["letzter_push"] or "")[:10],
             "stufe": STUFEN.get(r["stufe"]), "fundorte": ", ".join(FUNDORT_NAMEN.get(x, x)
                                                                    for x in (r["fundorte"] or "").split(",")),
             "accounts": r["accounts"], "landkarte": bestand.get(r["full_name"], ""),
-            "status": r["status"], "extern": bool(r["fuer_extern"]), "_name": r["full_name"],
+            "extern": bool(r["fuer_extern"]), "_name": r["full_name"],
             "archiviert": "ja" if r["archiviert"] else "",
         })
     st.caption(f"{len(gefiltert)} von {len(zeilen)} Repos. Stufe 3 und 4 bitte prüfen (aus Bild-/Tontext). "
                "„übernommen“ schreibt das Repo in daten\\landkarte_funde.json; die Projektlandkarte übernimmt die Datei "
                "mit aktualisieren.ps1 -Funde (Befehl unter Einstellungen → Projektlandkarte).")
+    if not zeilen:
+        st.info("Noch keine Repos. Sie erscheinen hier, sobald ein Beitrag gelesen oder ausgewertet ist.")
+    elif not gefiltert:
+        st.info("Kein Repo passt zu den Filtern. Stand, Stufe, Suche, Account oder Projekt oben lockern.")
     if gefiltert:
         df = pd.DataFrame(gefiltert)
         bearbeitet = st.data_editor(
-            df.drop(columns=["_name"]), hide_index=True, width="stretch", key="repos_editor",
-            disabled=[c for c in df.columns if c not in {"wählen", "status", "extern"}],
+            df.drop(columns=["_name"]), hide_index=True, width="stretch",
+            key=tabelle_schluessel("repos", [g["_name"] for g in gefiltert]),
+            disabled=[c for c in df.columns if c not in {"wählen", "stand", "projekt", "extern"}],
             column_config={
                 "repo": st.column_config.LinkColumn("Repo", display_text=r"https://github\.com/(.*)"),
-                "status": st.column_config.SelectboxColumn("Status", options=list(REPO_STATUS)),
+                "stand": st.column_config.SelectboxColumn("Stand", options=list(REPO_STATUS), required=True,
+                                                          format_func=lambda x: REPO_STATUS.get(x, x)),
+                "projekt": st.column_config.TextColumn("Projekt", help="Wofür? Mehrere mit Komma trennen."),
                 "extern": st.column_config.CheckboxColumn("für extern.json"),
                 "sterne": st.column_config.NumberColumn("★"),
             })
         k = st.columns(4)
         if k[0].button("Änderungen speichern", type="primary"):
+            meldungen = []
             for (_, alt), (_, neu_) in zip(df.iterrows(), bearbeitet.iterrows()):
-                if alt["status"] != neu_["status"]:
-                    if neu_["status"] == "uebernommen":
-                        merken.uebernehmen(alt["_name"])
+                if alt["projekt"] != (neu_["projekt"] or ""):
+                    db.ausfuehren("UPDATE repos SET projekt=? WHERE full_name=?",
+                                  ((neu_["projekt"] or "").strip() or None, alt["_name"]))
+                if alt["stand"] != neu_["stand"]:
+                    if neu_["stand"] == "uebernommen":
+                        if m := merken.uebernehmen(alt["_name"]):
+                            meldungen.append(m)
                     else:
-                        db.ausfuehren("UPDATE repos SET status=? WHERE full_name=?", (neu_["status"], alt["_name"]))
+                        db.ausfuehren("UPDATE repos SET status=? WHERE full_name=?", (neu_["stand"], alt["_name"]))
                 if alt["extern"] != neu_["extern"]:
                     db.ausfuehren("UPDATE repos SET fuer_extern=? WHERE full_name=?",
                                   (int(neu_["extern"]), alt["_name"]))
             export.landkarte_datei()
+            st.session_state["repo_meldungen"] = meldungen
             st.rerun()
         gewaehlt = [df.iloc[i]["_name"] for i, v in enumerate(bearbeitet["wählen"]) if v]
         if k[1].button(f"⭐ Stern setzen ({len(gewaehlt)})", disabled=not gewaehlt):
             from instapro.quellen import github
-            for n in gewaehlt:
+            balken = st.progress(0.0)
+            for nr, n in enumerate(gewaehlt):
+                balken.progress(nr / len(gewaehlt), text=f"{nr + 1}/{len(gewaehlt)} {n}")
                 try:
                     github.stern(n)
-                except github.GitHubFehler as e:
-                    st.error(str(e))
+                except Exception as e:  # noqa: BLE001
+                    st.error(f"{nr} von {len(gewaehlt)} Sternen gesetzt, dann bei {n} abgebrochen: {e}")
                     break
             else:
-                st.success("Sterne gesetzt")
-        if k[2].button(f"Als angesehen markieren ({len(gewaehlt)})", disabled=not gewaehlt):
+                st.success(f"{len(gewaehlt)} Sterne gesetzt")
+            balken.empty()
+        if k[2].button(f"Als geprüft markieren ({len(gewaehlt)})", disabled=not gewaehlt):
             for n in gewaehlt:
-                db.ausfuehren("UPDATE repos SET status='angesehen' WHERE full_name=? AND status='neu'", (n,))
+                db.ausfuehren("UPDATE repos SET status='geprueft' WHERE full_name=? AND status='neu'", (n,))
             st.rerun()
         k[3].download_button("CSV", export.csv_text([{k2: v for k2, v in g.items() if not k2.startswith("_")}
                                                      for g in gefiltert]), "repos.csv", "text/csv")
@@ -260,6 +311,40 @@ with reiter[2]:
                 x["zeit_s"] = f"{x['zeit_s']:.0f} s" if x["zeit_s"] is not None else ""
             st.dataframe(pd.DataFrame(fs), hide_index=True, width="stretch",
                          column_config={"inhalt_url": st.column_config.LinkColumn("Beitrag")})
+    unbekannt = vorschlaege.liste()
+    if unbekannt:
+        with st.expander(f"Nicht gefundene Namen ({len(unbekannt)})"):
+            st.caption("Diese Namen gibt es bei GitHub nicht: verlesen, gelöscht oder privat. Instapro sucht ähnliche "
+                       "Namen, ersetzt aber nichts von selbst. Bitte am Beitrag prüfen.")
+            ungesucht = sum(1 for u in unbekannt if u["vorschlaege"] is None)
+            if ungesucht and st.button(f"Ähnliche Namen jetzt suchen ({min(ungesucht, 20)})"):
+                balken = st.progress(0.0)
+                n = vorschlaege.suchen(20, lambda k, g, x: balken.progress(k / g, text=f"{k + 1}/{g} {x}"))
+                balken.empty()
+                if n:
+                    st.rerun()
+                st.error("Die GitHub-Suche antwortet gerade nicht. Später noch einmal versuchen.")
+            for u in unbekannt[:50]:
+                c = st.columns([3, 4, 1, 1], vertical_alignment="center")
+                c[0].markdown(f"**{u['full_name']}**  \n[{FUNDORT_NAMEN.get(u['fundort'], u['fundort'])}]({u['inhalt_url']})")
+                moeglich = {v["full_name"]: v for v in u["vorschlaege"] or []}
+                if moeglich:
+                    wahl = c[1].selectbox(
+                        "Vielleicht gemeint", list(moeglich), key=f"vw_{u['full_name']}", label_visibility="collapsed",
+                        format_func=lambda x, m=moeglich: f"{x} · ★ {m[x]['sterne']} · {m[x]['beschreibung'][:60]}")
+                    if c[2].button("Das ist es", key=f"va_{u['full_name']}"):
+                        try:
+                            vorschlaege.annehmen(u["full_name"], wahl)
+                            st.rerun()
+                        except Exception as e:  # noqa: BLE001
+                            st.error(f"Nicht übernommen: {e}")
+                else:
+                    c[1].caption("noch nicht gesucht" if u["vorschlaege"] is None else "nichts Ähnliches gefunden")
+                if c[3].button("Verwerfen", key=f"vx_{u['full_name']}"):
+                    db.ausfuehren("UPDATE repos SET status='verworfen' WHERE full_name=?", (u["full_name"],))
+                    st.rerun()
+            if len(unbekannt) > 50:
+                st.caption(f"{len(unbekannt) - 50} weitere erscheinen, sobald die oberen erledigt sind.")
     with st.expander("Für extern.json markiert"):
         befehle = export.extern_befehle()
         st.code(befehle or "(nichts markiert)", language="powershell")
@@ -267,21 +352,23 @@ with reiter[2]:
 # ---------------------------------------------------------------- Gemerkt ----
 
 with reiter[3]:
+    T = auswerten.nur_text                 # Text aus Beiträgen nie als Markdown mit Bildern oder Links deuten
+
     def _nuetzliches(i: dict) -> None:
         """Was in einem Inhalt nützlich ist: Claude-Auswertung, sonst die Regel-Funde."""
         ki = auswerten.gespeichert(i["id"])
         if ki:
             alt = ki["_stand"] < i["aktualisiert"]
-            st.markdown(f"**Nützlich ({ki['wert']}):** {ki['zusammenfassung']}" + (" *(Inhalt seitdem ergänzt)*" if alt else ""))
+            st.markdown(f"**Nützlich ({ki['wert']}):** {T(ki['zusammenfassung'])}" + (" *(Inhalt seitdem ergänzt)*" if alt else ""))
             for e in ki.get("nuetzlich", []):
-                st.markdown(f"- **{e['name']}** · {auswerten.ARTEN.get(e['art'], e['art'])}"
+                st.markdown(f"- **{T(e['name'])}** · {auswerten.ARTEN.get(e['art'], e['art'])}"
                             f"{'' if e['frei'] else ' · nicht frei'}  \n"
-                            f"  Was: {e['zweck']}  \n  Wozu: {e['nutzen']}  \n"
-                            f"  Einbinden: {e['einbinden']}  \n  Wo: {e['wo']}")
+                            f"  Was: {T(e['zweck'])}  \n  Wozu: {T(e['nutzen'])}  \n"
+                            f"  Einbinden: {T(e['einbinden'])}  \n  Wo: {T(e['wo'])}")
             if ki.get("koeder"):
-                st.caption(f"Köder: {ki['koeder']}")
+                st.caption(f"Köder: {T(ki['koeder'])}")
             if ki.get("merken"):
-                st.info(ki["merken"])
+                st.info(T(ki["merken"]))
         else:
             r = auswerten.regeln(i)
             teile = []
@@ -325,10 +412,13 @@ with reiter[3]:
         arten = st.multiselect("Arten", list(auswerten.ARTEN), default=list(auswerten.ARTEN),
                                format_func=auswerten.ARTEN.get)
         such = st.text_input("Filtern", key="samm_q").lower()
+        gesamt = len(samm)
         samm = [e for e in samm if e["art"] in arten
                 and (not such or such in json.dumps(e, ensure_ascii=False).lower())]
         st.caption(f"{len(samm)} Einträge aus allen gemerkten Inhalten. Ohne Claude-Auswertung stehen nur "
                    "Repos, Links und Dateinamen hier.")
+        if not samm:
+            st.info("Kein Eintrag passt zum Filter." if gesamt else "Noch nichts gesammelt.")
         st.download_button("Als Markdown speichern", auswerten.als_markdown(samm), "nuetzliches.md",
                            mime="text/markdown")
         for art, titel in auswerten.ARTEN.items():
@@ -337,11 +427,11 @@ with reiter[3]:
                 continue
             st.subheader(titel)
             for e in gruppe:
-                with st.expander(f"{e['name']}  ·  {len(e['quellen'])} Quelle(n)"
+                with st.expander(f"{T(e['name'])}  ·  {len(e['quellen'])} Quelle(n)"
                                  f"{'' if e.get('frei', True) else ' · nicht frei'}"):
                     for f, t in (("zweck", "Was"), ("nutzen", "Wozu"), ("einbinden", "Einbinden"), ("wo", "Wo")):
                         if e.get(f):
-                            st.markdown(f"**{t}:** {e[f]}")
+                            st.markdown(f"**{t}:** {T(e[f])}")
                     st.markdown("Quellen: " + ", ".join(f"[{q['autor'] or 'Beitrag'}]({q['url']})"
                                                         for q in e["quellen"]))
     else:
@@ -351,14 +441,22 @@ with reiter[3]:
         pf = f[2].selectbox("Plattform", ["alle", "instagram", "tiktok", "youtube", "github", "web"])
         treffer = merken.suche(q, status=None if st_filter == "alle" else st_filter,
                                plattform=None if pf == "alle" else pf)
-        st.caption(f"{len(treffer)} Treffer")
-        for i in treffer:
-            titel = i["titel"] or (i["caption"] or "")[:80] or i["url"]
+        if not treffer:
+            st.info("Nichts gefunden. Suchwort oder Filter ändern." if q or st_filter != "alle" or pf != "alle" else
+                    "Noch nichts gemerkt. Jeder gelesene Link landet hier.")
+        SEITE = 30                              # jeder Beitrag kostet Rechenzeit; 200 auf einmal machten jeden Klick zäh
+        seite = 0
+        if len(treffer) > SEITE:
+            seiten = (len(treffer) - 1) // SEITE + 1
+            seite = st.number_input(f"Seite (von {seiten})", 1, seiten, 1, key=f"seite_{q}_{st_filter}_{pf}") - 1
+        st.caption(f"{len(treffer)} Treffer" + (" (die ersten 200, bitte enger suchen)" if len(treffer) >= 200 else ""))
+        for i in treffer[seite * SEITE:(seite + 1) * SEITE]:
+            titel = T(i["titel"] or (i["caption"] or "")[:80] or i["url"])
             with st.expander(f"{'⭐ ' if i['status'] == 'wichtig' else ''}{titel}  ·  {i['plattform']} · "
                              f"{i['autor'] or ''} · {zeit(i['erstellt'])}"):
                 st.markdown(f"[{i['url']}]({i['url']})")
                 if i.get("treffer"):
-                    st.caption(i["treffer"])
+                    st.caption(T(i["treffer"]))
                 _nuetzliches(i)
                 c = st.columns([1, 3, 1])
                 neu_status = c[0].selectbox("Status", INHALT_STATUS, key=f"st{i['id']}",
@@ -480,7 +578,8 @@ with reiter[4]:
             if akk:
                 df = pd.DataFrame(akk)
                 bearb = st.data_editor(
-                    df.drop(columns=["_name"]), hide_index=True, width="stretch", key=f"akk{lid}",
+                    df.drop(columns=["_name"]), hide_index=True, width="stretch",
+                    key=tabelle_schluessel(f"akk{lid}", [a["_name"] for a in akk]),
                     disabled=[c for c in df.columns if c not in {"status", "notiz"}],
                     column_config={"account": st.column_config.LinkColumn("Account",
                                                                           display_text=r"instagram\.com/([^/]+)"),
@@ -756,7 +855,12 @@ with reiter[6]:
                                               lm["direkt_geteilte_sternen"])
     if st.button("Abgleich mit der Landkarte neu laden"):
         from instapro import landkarte
-        st.success(f"{len(landkarte.bestand(neu_laden=True))} Repos in der Landkarte bekannt")
+        with st.spinner("Lese die Projektlandkarte …"):
+            anzahl = len(landkarte.bestand(neu_laden=True))
+        if landkarte.fehler():
+            st.error(f"Abgleich nicht möglich: {landkarte.fehler()}")
+        else:
+            st.success(f"{anzahl} Repos in der Landkarte bekannt")
 
     st.subheader("Datenschutz")
     neu_cfg["datenschutz"]["loeschen_nach_tagen"] = st.number_input(

@@ -10,8 +10,10 @@ from ..quellen import github
 FUNDORT_NAMEN = {
     "link": "Link", "caption": "Beschreibung", "kommentar_autor": "Kommentar des Autors",
     "kommentar": "Kommentar", "bio": "Bio-Link", "ocr": "Text im Bild/Video", "audio": "Gesprochen",
-    "web": "Verlinkte Seite", "eingang": "Direkt geteilt",
+    "web": "Verlinkte Seite", "eingang": "Direkt geteilt", "auswertung": "Auswertung (Claude)",
 }
+# Stand je Repo. Nur „übernommen“ (merken.uebernehmen) kann einen GitHub-Stern auslösen.
+REPO_STATUS = {"neu": "neu", "geprueft": "geprüft", "uebernommen": "übernommen", "verworfen": "verworfen"}
 
 _KONTAKT = [
     re.compile(r"[\w.+-]+@[\w-]+\.[\w.-]+"),                                  # E-Mail
@@ -51,9 +53,11 @@ def inhalt_speichern(d: dict) -> int:
 def repo_merken(full_name: str, *, inhalt_url: str, fundort: str, stufe: int, plattform: str = "",
                 autor: str = "", zeit_s: float | None = None, auszug: str = "",
                 pruefen: bool = True) -> str | None:
-    """Speichert einen Repo-Fund. Prüft das Repo bei GitHub; nicht vorhandene Repos mit Stufe 4 entfallen.
+    """Speichert einen Repo-Fund und prüft das Repo bei GitHub. Gibt den (kanonischen) full_name zurück oder None.
 
-    Gibt den (kanonischen) full_name zurück oder None.
+    Gibt es das Repo nicht, bleibt der gelesene Name mit existiert = 0 stehen; `vorschlaege` sucht dann ähnliche
+    Namen. Unsichere Funde (Bild, Ton, Stufe 3) zählen dabei nicht als Treffer (None). Nur `besitzer/repo` ohne
+    Domain (Stufe 4) entfällt ganz, das sind meist Pfade und Bildschirmreste; das Protokoll nennt sie.
     """
     full_name = full_name.lower()
     daten = None
@@ -64,8 +68,9 @@ def repo_merken(full_name: str, *, inhalt_url: str, fundort: str, stufe: int, pl
             existiert = 1 if daten else 0
         except github.GitHubFehler as e:
             db.log(f"Repo-Prüfung übersprungen: {e}", "warnung")
-    if existiert == 0 and (stufe >= 3 or fundort in {"ocr", "audio"}):
-        return None                                    # unsicherer Fund und gibt es nicht: verwerfen
+    if existiert == 0 and stufe >= 4:
+        db.log(f"Nicht übernommen, weil es das Repo nicht gibt: {full_name} ({inhalt_url})")
+        return None
     if daten:
         full_name = daten["full_name"].lower()
     jetzt = db.jetzt()
@@ -90,4 +95,6 @@ def repo_merken(full_name: str, *, inhalt_url: str, fundort: str, stufe: int, pl
             "erstellt) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?) ON CONFLICT(repo, inhalt_url, fundort) DO UPDATE SET "
             "stufe = MIN(stufe, excluded.stufe)",
             (full_name, inhalt_url, plattform, autor, fundort, stufe, zeit_s, (auszug or "")[:300], jetzt))
+    if existiert == 0 and (stufe >= 3 or fundort in {"ocr", "audio"}):
+        return None                                    # wohl verlesen: gemerkt, aber kein Treffer
     return full_name
