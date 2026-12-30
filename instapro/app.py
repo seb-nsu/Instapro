@@ -114,7 +114,7 @@ with reiter[0]:
     from instapro import telegram_direkt as _tgd
     _az = _tgd.letzter_zustand()
     if _az and not _az.get("ok"):
-        st.warning(_az["meldung"] + (" Bis dahin holt der PC die Links direkt vom Bot."
+        st.warning(_az["meldung"] + (" Macht nichts: „Eingang jetzt abrufen“ holt die Links direkt vom Bot."
                                      if _tgd.aktiv() else
                                      " Damit nichts verloren geht, unter Einstellungen › Telegram den "
                                      "Ausweichweg einrichten (Telegram hebt Nachrichten nur 24 Stunden auf)."))
@@ -127,6 +127,9 @@ with reiter[0]:
             st.success(f"{n_neu} neue Links")
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
+    if cfg["eingang"]["repo"] or _tgd.aktiv():
+        st.caption("Instapro holt geteilte Links nur mit diesem Knopf. Telegram hebt sie 24 Stunden auf, "
+                   "danach sind sie weg.")
     st.subheader("Neueste Repos")
     neueste = db.abfrage("SELECT anzeige, url, beschreibung, sterne, erstmals FROM repos WHERE existiert=1 "
                          "ORDER BY erstmals DESC LIMIT 10")
@@ -150,7 +153,7 @@ with reiter[1]:
     text = st.text_area("Links", height=160, placeholder="https://www.instagram.com/gittrend.io/\n"
                                                          "https://www.instagram.com/reel/…")
     datei = st.file_uploader("oder Textdatei", type=["txt", "csv", "md"])
-    beobachten = st.checkbox("Accounts dauerhaft beobachten (täglich nach neuen Posts schauen)", value=True)
+    beobachten = st.checkbox("Accounts merken (neue Posts später im Reiter „Accounts“ per Knopf prüfen)", value=True)
     if st.button("Einreihen", type="primary"):
         inhalt = text + "\n" + (datei.read().decode("utf-8", "replace") if datei else "")
         n = worker.links_einreihen(inhalt)
@@ -613,8 +616,8 @@ with reiter[4]:
 # --------------------------------------------------------------- Accounts ----
 
 with reiter[5]:
-    st.write("Beobachtete Accounts werden täglich auf neue Posts geprüft. Beim ersten Mal liest Instapro das ganze "
-             "Archiv, in Etappen (Einstellung „Posts pro Lauf“), und macht beim nächsten Mal dort weiter.")
+    st.write("Beobachtete Accounts prüft Instapro nur, wenn du „Alle aktiven jetzt prüfen“ klickst. Beim ersten Mal "
+             "liest Instapro das ganze Archiv, in Etappen (Einstellung „Posts pro Lauf“), und macht beim nächsten Mal dort weiter.")
     b = db.abfrage("SELECT * FROM beobachtet ORDER BY plattform, name")
     if b:
         df = pd.DataFrame([{"aktiv": bool(x["aktiv"]), "plattform": x["plattform"], "name": x["name"],
@@ -729,7 +732,7 @@ with reiter[6]:
              "Repo `instatool-eingang` anlegen. Dann dem neuen Bot eine beliebige Nachricht schicken und hier "
              "einrichten. Das Bot-Token wird verschlüsselt als Secret im Eingangs-Repo gespeichert und "
              "zusätzlich in der Windows-Anmeldeinformationsverwaltung: Läuft die Action nicht (z. B. wegen "
-             "GitHub-Abrechnung), holt der PC die Links direkt vom Bot. Der Bot antwortet nie.")
+             "GitHub-Abrechnung), holt „Eingang jetzt abrufen“ die Links direkt vom Bot. Der Bot antwortet nie.")
     neu_cfg["eingang"]["repo"] = st.text_input("Eingangs-Repo", cfg["eingang"]["repo"] or "seb-nsu/instatool-eingang")
     c = st.columns([3, 1])
     from instapro import telegram_direkt
@@ -761,7 +764,7 @@ with reiter[6]:
         geheim.setze(telegram_direkt.BOT, bot.strip())
         neu_cfg["eingang"]["chat_id"] = str(chat["id"])
         speichern(neu_cfg)
-        st.success("Gespeichert. Läuft die Action nicht, holt der PC die Links direkt vom Bot.")
+        st.success("Gespeichert. „Eingang jetzt abrufen“ in der Übersicht holt die Links direkt vom Bot.")
     if telegram_direkt.aktiv():
         st.caption(f"Ausweichweg bereit (Chat {cfg['eingang']['chat_id']}). Zuletzt direkt abgerufen: "
                    f"{zeit(db.meta_hole('telegram_direkt_zuletzt'))}")
@@ -771,8 +774,6 @@ with reiter[6]:
             (st.success("Die Action läuft.") if z["ok"] else st.warning(z["meldung"]))
         except Exception as e:  # noqa: BLE001
             st.error(str(e))
-    neu_cfg["eingang"]["abruf_minuten"] = st.number_input("PC schaut alle … Minuten in den Eingang", 10, 1440,
-                                                          int(cfg["eingang"]["abruf_minuten"]))
 
     st.subheader("GitHub-Finder")
     g = neu_cfg["github_finder"]

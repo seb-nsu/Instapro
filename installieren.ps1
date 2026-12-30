@@ -83,8 +83,8 @@ Schritt "Browser (Chromium) für Anmeldung und Scrapling"
 Schritt "Modelle laden (Texterkennung, Whisper small)"
 & $py -c "from instapro.analyse import ocr, audio; ocr.engine(); audio.modell('small'); print('Modelle bereit')"
 
-# 8) Verknüpfung auf dem Desktop und automatischer Lauf
-Schritt "Desktop-Verknüpfung und automatischer Lauf"
+# 8) Verknüpfung auf dem Desktop
+Schritt "Desktop-Verknüpfung"
 $shell = New-Object -ComObject WScript.Shell
 $lnk = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Desktop")) "Instapro.lnk"))
 $exe = Join-Path $Ordner ".venv\Scripts\instapro.exe"
@@ -95,23 +95,17 @@ $lnk.WorkingDirectory = $Ordner
 $lnk.IconLocation = "$env:SystemRoot\System32\shell32.dll,22"
 $lnk.Save()
 
-# Bei der Anmeldung: Autostart-Ordner (braucht kein Adminrecht), minimiert
-$auto = $shell.CreateShortcut((Join-Path ([Environment]::GetFolderPath("Startup")) "Instapro Eingang.lnk"))
-$auto.TargetPath = $exe
-$auto.Arguments = "geplant --minuten 120 --log"
-$auto.WorkingDirectory = $Ordner
-$auto.WindowStyle = 7
-$auto.Save()
-
-# Täglich um 12:00 (holt nach, wenn der PC aus war)
-$aktion = New-ScheduledTaskAction -Execute $exe -Argument "geplant --minuten 120 --log" -WorkingDirectory $Ordner
-$ausloeser = New-ScheduledTaskTrigger -Daily -At 12:00
-$einst = New-ScheduledTaskSettingsSet -StartWhenAvailable -DontStopIfGoingOnBatteries -AllowStartIfOnBatteries `
-    -ExecutionTimeLimit (New-TimeSpan -Hours 3)
-try {
-    Register-ScheduledTask -TaskName "Instapro" -Action $aktion -Trigger $ausloeser -Settings $einst -Force | Out-Null
-} catch {
-    Write-Host "Geplante Aufgabe nicht angelegt ($($_.Exception.Message)). Autostart reicht auch." -ForegroundColor Yellow
+# Instapro ruft nichts von selbst ab. Automatische Läufe aus früheren Versionen entfernen
+$auto = Join-Path ([Environment]::GetFolderPath("Startup")) "Instapro Eingang.lnk"
+if (Test-Path $auto) { Remove-Item $auto }
+foreach ($name in "Instapro", "Instapro Eingang") {
+    try {
+        if (Get-ScheduledTask -TaskName $name -ErrorAction SilentlyContinue) {
+            Unregister-ScheduledTask -TaskName $name -Confirm:$false
+        }
+    } catch {
+        Write-Host "Aufgabe '$name' nicht entfernt ($($_.Exception.Message)). Bitte in der Aufgabenplanung löschen." -ForegroundColor Yellow
+    }
 }
 
 Write-Host ""

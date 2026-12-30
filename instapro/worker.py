@@ -185,7 +185,7 @@ def _eingang_abschliessen(a: dict, notiz: str) -> None:
         db.log(f"Eingang-Issue {a['issue_nr']} nicht geschlossen: {e}", "warnung")
 
 
-# ------------------------------------------------------- Eingang/Zeitplan ----
+# ----------------------------------------------------- Eingang/Nacharbeit ----
 
 def _eingang_aus_issues(repo: str) -> int:
     from . import telegram_direkt as tgd
@@ -244,7 +244,7 @@ def eingang_abholen() -> int:
 
 
 def beobachtete_einreihen() -> int:
-    """Täglicher Lauf: alle aktiven beobachteten Accounts einmal einreihen."""
+    """Alle aktiven beobachteten Accounts einmal einreihen (nur auf Knopfdruck)."""
     n = 0
     for b in db.abfrage("SELECT * FROM beobachtet WHERE aktiv = 1"):
         url = {"instagram": f"https://www.instagram.com/{b['name']}/",
@@ -262,16 +262,9 @@ def _faellig(schluessel: str, minuten: float) -> bool:
 
 
 def zeitplan() -> None:
+    """Nacharbeit an schon geholten Daten. Eingang und beobachtete Accounts holt Instapro nur auf Knopfdruck
+    (`eingang_abholen`, `beobachtete_einreihen`), nie von hier aus."""
     cfg = einstellungen.lade()
-    from . import telegram_direkt
-    if (cfg["eingang"]["repo"] or telegram_direkt.aktiv()) and _faellig("eingang_zuletzt", float(cfg["eingang"]["abruf_minuten"])):
-        try:
-            eingang_abholen()
-        except Exception as e:  # noqa: BLE001
-            db.log(f"Eingang nicht abrufbar: {e}", "warnung")
-            db.meta_setze("eingang_zuletzt", db.jetzt())
-    if _faellig("beobachtet_zuletzt", 24 * 60):
-        beobachtete_einreihen()
     if cfg["auswertung"]["automatisch"] and _faellig("auswertung_zuletzt", 60):
         from .module import auswerten
         db.meta_setze("auswertung_zuletzt", db.jetzt())
@@ -337,9 +330,9 @@ def anderer_worker_aktiv() -> bool:
 
 
 def einmal(bis_leer: bool = True, max_auftraege: int = 1000, max_minuten: float = 120) -> int:
-    """Ohne Thread: Zeitplan und Aufträge abarbeiten (für die geplante Windows-Aufgabe)."""
+    """Ohne Thread und Oberfläche: wartende Aufträge abarbeiten. Holt den Eingang nicht ab."""
     if anderer_worker_aktiv():
-        db.log("Die Oberfläche arbeitet schon, geplanter Lauf übersprungen.")
+        db.log("Die Oberfläche arbeitet schon, Lauf übersprungen.")
         return 0
     import time as _t
     ende = _t.monotonic() + max_minuten * 60

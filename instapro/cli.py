@@ -1,4 +1,4 @@
-"""Befehle: `instapro start` (Oberfläche), `instapro geplant` (für die Windows-Aufgabe) und mehr."""
+"""Befehle: `instapro start` (Oberfläche), `instapro geplant` (Aufträge ohne Oberfläche abarbeiten) und mehr."""
 from __future__ import annotations
 
 import argparse
@@ -32,7 +32,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = ap.add_subparsers(dest="befehl")
     sub.add_parser("start", help="Oberfläche im Browser öffnen (mit Hintergrund-Worker)")
     sub.add_parser("worker", help="nur den Worker laufen lassen (ohne Oberfläche)")
-    g = sub.add_parser("geplant", help="Eingang holen und Aufträge abarbeiten, dann beenden")
+    g = sub.add_parser("geplant", help="wartende Aufträge abarbeiten, dann beenden (holt den Eingang nicht ab)")
     g.add_argument("--minuten", type=float, default=120)
     g.add_argument("--log", action="store_true", help="Ausgabe nach daten/geplant.log schreiben")
     l = sub.add_parser("link", help="Links oder @namen einreihen")
@@ -49,7 +49,7 @@ def main(argv: list[str] | None = None) -> int:
     w_.add_argument("--url", help="nur diesen Inhalt (neu) auswerten")
     w_.add_argument("--regeln", action="store_true", help="nur die Regel-Funde zeigen, ohne Claude")
     w_.add_argument("--markdown", help="Sammlung als Markdown in diese Datei schreiben")
-    sub.add_parser("eingang", help="nur den Telegram-Eingang holen, nichts abarbeiten (für die Windows-Aufgabe)")
+    sub.add_parser("eingang", help="nur den Telegram-Eingang holen, nichts abarbeiten")
     n_ = sub.add_parser("nachtrag", help="Repos nachtragen, die nur in Auswertungen stehen (ohne Zusatz: Vorschau)")
     n_.add_argument("--ausfuehren", action="store_true", help="wirklich eintragen, nach einer Sicherung")
     n_.add_argument("--auch-texte", action="store_true", help="auch github.com-Namen aus Beschreibung, Bild- und Tontext")
@@ -78,7 +78,7 @@ def main(argv: list[str] | None = None) -> int:
             sys.stdout = sys.stderr = datei
         n = worker.einmal(max_minuten=args.minuten)
         from . import export
-        export.landkarte_datei()                  # Export für die Projektlandkarte beim täglichen Lauf
+        export.landkarte_datei()                  # Export für die Projektlandkarte
         print(f"{n} Aufträge bearbeitet")
         return 0
     if args.befehl == "link":
