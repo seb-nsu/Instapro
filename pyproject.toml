@@ -25,7 +25,7 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8"]
-# Spürnase (privat) installiert installieren.ps1 gesondert, Stand 4137c1f (v0.5.0)
+# Spürnase (privat) installiert installieren.ps1 gesondert, Stand 67e3b67 (0.6.1)
 
 [project.scripts]
 instapro = "instapro.cli:main"

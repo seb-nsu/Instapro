@@ -1,4 +1,6 @@
 import json
+import sys
+import types
 
 from instapro import db, pacing
 from instapro.module import lokal
@@ -25,6 +27,18 @@ def test_ortsbezug():
     assert lokal.ortsbezug("x", "", "badfriedrichshall", GEMEINDEN)["gemeinde"] == "Bad Friedrichshall"
     assert lokal.ortsbezug("x", "", "Urlaub in Berlin", GEMEINDEN) is None
     assert lokal.ortsbezug("laden", "", "", GEMEINDEN, "74172 Neckarsulm")["text"] == "Adresse: Neckarsulm"
+
+
+def test_websuche_findet_profil_hinter_zusammengefasstem_treffer(monkeypatch):
+    """Ab Spürnase 0.6.0 steht das Instagram-Profil bei gleichem Titel nur unter „duplicates“ des ersten Treffers."""
+    titel = "Café Beispiel Heilbronn Innenstadt"
+    treffer = {"title": titel, "url": "https://www.facebook.com/beispiel",
+               "duplicates": [{"title": titel, "url": "https://www.instagram.com/cafe.beispiel/"}]}
+    suche = types.ModuleType("spuernase.search")
+    suche.search = lambda frage, **k: {"ok": True, "items": [] if k["site"] else [treffer]}
+    monkeypatch.setitem(sys.modules, "spuernase", types.ModuleType("spuernase"))
+    monkeypatch.setitem(sys.modules, "spuernase.search", suche)
+    assert web.instagram_profile_suchen("Café Heilbronn") == ["cafe.beispiel"]
 
 
 def test_lauf_findet_und_prueft_accounts(monkeypatch):

@@ -48,7 +48,7 @@ if ($LASTEXITCODE -ne 0) { throw "onnxruntime-directml ist nicht richtig install
 
 # 5) Spürnase (privates Repo): mit Git, falls vorhanden, sonst über das GitHub-Token
 Schritt "Spürnase (Webseiten, Bio-Links, YouTube)"
-$Stand = "4137c1f257ae9ea20a74846a79ece34dcfd18ee4"
+$Stand = "67e3b67aaa97eae9e688a73185cdfa4a8748fdbb"
 $ok = $false
 if (Get-Command git -ErrorAction SilentlyContinue) {
     & $uv pip install --python $py "spuernase @ git+https://github.com/seb-nsu/Spuernase@$Stand"
