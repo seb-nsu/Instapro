@@ -161,7 +161,8 @@ def instagram_profile_suchen(begriff: str, limit: int = 30, *, bericht: list | N
     for frage, site in ((begriff, "instagram.com"), (f"{begriff} instagram", None)):
         env = search(frage, sources="web", site=site, limit=limit, lang="de")
         quellen = ", ".join(f"{a.get('source')}={a.get('result')}" for a in env.get("attempts") or [])
-        items = env.get("items") or []
+        # Ab Spürnase 0.6.0 stehen Treffer mit gleichem Titel von anderen Seiten unter "duplicates"
+        items = [x for t in env.get("items") or [] for x in (t, *(t.get("duplicates") or []))]
         if site is None:
             items = [t for t in items if "instagram.com" in (t.get("url") or "")]
         gefunden = profilnamen(items)
