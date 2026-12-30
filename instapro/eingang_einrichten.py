@@ -18,12 +18,12 @@ SKRIPT = Path(__file__).resolve().parent.parent / "eingang-action" / "telegram_t
 WORKFLOW_PFAD = ".github/workflows/telegram-eingang.yml"
 
 KOPF = """\
-# Von Instapro erzeugt. Holt alle 3 Stunden geteilte Links vom Telegram-Bot und legt sie als Issues an.
+# Von Instapro erzeugt. Holt geteilte Links vom Telegram-Bot und legt sie als Issues an.
+# Nur von Hand (Actions → Telegram-Eingang → Run workflow): Ein Zeitplan kostet im privaten Repo Actions-Minuten.
+# Normalerweise holt der PC die Links direkt vom Bot (Instapro: telegram_direkt.py, eingang-aufgabe.ps1).
 # Keine fremden Actions, nur Python aus dem Runner. Rechte: nur Issues schreiben.
 name: Telegram-Eingang
 on:
-  schedule:
-    - cron: "17 */3 * * *"
   workflow_dispatch:
 permissions:
   issues: write
@@ -109,5 +109,5 @@ def einrichten(repo: str, bot_token: str, chat_id: str) -> list[str]:
     d = github.anfrage("POST", f"/repos/{repo}/actions/workflows/telegram-eingang.yml/dispatches",
                        json={"ref": info.json().get("default_branch") or "main"})
     schritte.append("Erster Lauf gestartet" if d.status_code == 204 else
-                    f"Erster Lauf nicht gestartet ({d.status_code}); läuft spätestens in 3 Stunden")
+                    f"Erster Lauf nicht gestartet ({d.status_code}); bei Bedarf unter Actions von Hand starten")
     return schritte
