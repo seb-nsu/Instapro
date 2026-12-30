@@ -16,7 +16,7 @@ STANDARD: dict = {
     "pausen": {"min": 20.0, "max": 45.0, "nach_drosselung_min": 360,
                "max_pro_tag": 150,               # Anfragen mit dem Zweit-Account je Tag (alle Module zusammen)
                "nach_anmeldung_min": 180},       # Ruhezeit nach einer neuen Anmeldung
-    "eingang": {"repo": "", "abruf_minuten": 60, "chat_id": ""},
+    "eingang": {"repo": "", "chat_id": ""},
     "github_finder": {
         "modus": "standard",            # schnell | standard | vollstaendig
         "max_posts_pro_lauf": 50,

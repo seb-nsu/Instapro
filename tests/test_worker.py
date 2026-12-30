@@ -122,3 +122,18 @@ def test_lokal_suche_abbrechen():
     assert db.eins("SELECT fertig FROM lokal_laeufe WHERE id = ?", (lid,))["fertig"]
     assert pacing.anhalten.is_set()
     worker.anhalten(False)
+
+
+def test_nichts_wird_von_selbst_abgeholt(monkeypatch):
+    """Eingang und beobachtete Accounts nur auf Knopfdruck, auch wenn alles eingerichtet ist."""
+    from instapro import einstellungen, telegram_direkt
+    einstellungen.speichere({"eingang": {"repo": "a/eingang", "abruf_minuten": 60, "chat_id": "42"}})
+    monkeypatch.setattr(telegram_direkt, "aktiv", lambda: True)
+    geholt = []
+    monkeypatch.setattr(worker, "eingang_abholen", lambda: geholt.append(1))
+    db.ausfuehren("INSERT INTO beobachtet (plattform, name, aktiv) VALUES ('youtube', '@kanal', 1)")
+    worker.zeitplan()
+    worker.einmal()
+    assert geholt == []
+    assert db.abfrage("SELECT * FROM auftraege") == []
+    assert worker.beobachtete_einreihen() == 1          # der Knopf reiht weiter ein

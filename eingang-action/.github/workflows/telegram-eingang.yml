@@ -1,6 +1,6 @@
 # Von Instapro erzeugt. Holt geteilte Links vom Telegram-Bot und legt sie als Issues an.
 # Nur von Hand (Actions → Telegram-Eingang → Run workflow): Ein Zeitplan kostet im privaten Repo Actions-Minuten.
-# Normalerweise holt der PC die Links direkt vom Bot (Instapro: telegram_direkt.py, eingang-aufgabe.ps1).
+# Normalerweise holt der PC die Links per Knopf direkt vom Bot (Instapro: telegram_direkt.py).
 # Keine fremden Actions, nur Python aus dem Runner. Rechte: nur Issues schreiben.
 name: Telegram-Eingang
 on:
